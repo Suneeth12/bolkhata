@@ -665,6 +665,9 @@
     async function loadHealth() {
       const res = await fetch("/api/health");
       const data = await res.json();
+      if (data.shop_name) {
+        document.querySelector(".brand h1").textContent = `BolKhata · ${data.shop_name}`;
+      }
       els.modeBadge.textContent = data.mode_label;
       if (data.sarvam_configured) {
         els.modeBadge.className = "badge live";

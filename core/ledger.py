@@ -56,8 +56,9 @@ def build_whatsapp_link(
     upi_id: str | None = None,
     last_action: str = "",
 ) -> str:
-    shop = shop_name or os.getenv("SHOP_NAME", "Sri Lakshmi Kirana")
-    upi = upi_id if upi_id is not None else os.getenv("SHOP_UPI_ID", "")
+    shop = shop_name or os.getenv("SHOP_NAME", "BolKhata Counter")
+    raw_upi = upi_id if upi_id is not None else os.getenv("SHOP_UPI_ID", "")
+    upi = "" if raw_upi.strip().lower() in ("", "shop@upi", "your@upi") else raw_upi.strip()
     bal_str = format_rupees(balance_paise)
     lines = [f"Namaste {customer_name},"]
     if last_action:

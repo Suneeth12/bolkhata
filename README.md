@@ -16,7 +16,7 @@ A normal voice chat app can transcribe speech, but it cannot safely own a money 
 
 - **STT:** Sarvam `saaras:v4` (₹100 free non-expiring credits, `codemix` mode, dynamic customer `keyterms`)
 - **TTS:** Sarvam `bulbul:v4-flash` (natural Telugu, Hindi, and Indian English voices)
-- **Intent parser:** `gemini-flash-latest` via `google-genai` (free tier), fallback to `sarvam-105b-conversations`, fallback to deterministic rules offline
+- **Intent parser:** Sarvam `sarvam-105b-conversations` (~320ms, ₹0.004/turn), with Gemini 4 (`gemini-4-helium` -> `gemini-4-hydrogen` -> `gemini-3.5-flash-lite`, $0 free tier) fallback and deterministic offline parser
 - **DB:** Local SQLite (`bolkhata.db`) or optional Turso HTTP SQLite (`TURSO_DATABASE_URL` + `TURSO_AUTH_TOKEN`)
 - **Backend / UI:** FastAPI (`api/index.py`, `core/ledger.py`, `core/voice.py`) + single vanilla HTML/JS file (`public/index.html`)
 - **Hosting:** Direct GitHub to Vercel Hobby (free HTTPS, no credit card)

@@ -11,20 +11,33 @@ from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict
 
-from core.ledger import Ledger, format_rupees
-from core.voice import TurnIntent, localize_reply, parse_intent, synthesize_speech, transcribe_audio
+from core.ledger import Ledger
+from core.voice import (
+    GEMINI_FALLBACK_MODELS,
+    GEMINI_MODEL,
+    SARVAM_CHAT_MODEL,
+    SARVAM_STT_MODEL,
+    SARVAM_TTS_MODEL,
+    TurnIntent,
+    _detect_language,
+    format_localized_reply,
+    parse_intent,
+    synthesize_speech,
+    transcribe_audio,
+)
 
 load_dotenv()
 
 MAX_AUDIO_BYTES = 4 * 1024 * 1024
 DAILY_LIVE_TURN_CAP = int(os.getenv("DAILY_LIVE_TURN_CAP", "50"))
+ALLOWED_ORIGINS = [o.strip() for o in os.getenv("ALLOWED_ORIGINS", "*").split(",") if o.strip()]
 ROOT_DIR = Path(__file__).resolve().parent.parent
 PUBLIC_DIR = ROOT_DIR / "public"
 
 app = FastAPI(title="BolKhata", version="0.1.0")
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=ALLOWED_ORIGINS,
     allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -80,6 +93,9 @@ async def _execute_intent(
 ) -> dict:
     pending = ledger.get_pending_draft(session_id)
     whatsapp_url = None
+    result_draft = None
+    committed_customer = ""
+    committed_balance = ""
 
     if intent.action == "undo":
         res = ledger.undo_last_entry()
@@ -90,6 +106,8 @@ async def _execute_intent(
         state = res["guardrail_state"]
         reply = res["message"]
         whatsapp_url = res.get("whatsapp_url")
+        committed_customer = res.get("customer", "")
+        committed_balance = res.get("new_balance_display", "")
     elif intent.action == "cancel":
         res = ledger.resolve_draft(session_id, "cancel")
         state = res["guardrail_state"]
@@ -100,6 +118,7 @@ async def _execute_intent(
         res = ledger.resolve_draft(session_id, "disambiguate", chosen_customer_id=chosen_id)
         state = res["guardrail_state"]
         reply = res["message"]
+        result_draft = res.get("draft")
     elif intent.action == "check_balance":
         matches = ledger.find_customer_matches(intent.customer_name or "")
         if len(matches) == 1:
@@ -125,15 +144,25 @@ async def _execute_intent(
         )
         state = res["guardrail_state"]
         reply = res["message"]
+        result_draft = res.get("draft")
     else:
         state = "CLARIFY"
         reply = "Try saying a name and amount, like 'Ramesh took 240 for sugar' or 'Sunita paid 500'."
 
-    reply_text = localize_reply(reply, intent.reply_language, state)
+    detected_lang = _detect_language(transcript, language)
+    effective_lang = detected_lang if detected_lang in ("te-IN", "hi-IN") else intent.reply_language
+    reply_text = format_localized_reply(
+        guardrail_state=state,
+        lang=effective_lang,
+        english_msg=reply,
+        draft=result_draft,
+        customer=committed_customer,
+        new_balance=committed_balance,
+    )
     audio_b64 = None
     tts_ms = 0
     if not silent and os.getenv("SARVAM_API_KEY", "").strip():
-        audio_b64, tts_ms = await synthesize_speech(reply_text, intent.reply_language)
+        audio_b64, tts_ms = await synthesize_speech(reply_text, effective_lang)
 
     intent_dict = {**intent.model_dump(), "provider": provider}
     trace = ledger.log_trace(
@@ -173,6 +202,12 @@ def health() -> dict:
         "shop_name": os.getenv("SHOP_NAME", "Sri Lakshmi Kirana"),
         "live_turns_today": used,
         "daily_live_turn_cap": DAILY_LIVE_TURN_CAP,
+        "models": {
+            "stt": SARVAM_STT_MODEL,
+            "tts": SARVAM_TTS_MODEL,
+            "llm_primary": GEMINI_MODEL if os.getenv("PRIMARY_LLM", "sarvam").lower() == "gemini" else SARVAM_CHAT_MODEL,
+            "llm_fallback": ", ".join([GEMINI_MODEL, *GEMINI_FALLBACK_MODELS]),
+        },
         "mode_label": (
             "Sarvam + Gemini Live"
             if (has_sarvam and has_gemini)

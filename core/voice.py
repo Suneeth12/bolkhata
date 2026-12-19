@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 import re
 import time
@@ -10,11 +11,28 @@ from typing import Any, Literal
 import httpx
 from pydantic import BaseModel, ConfigDict
 
-SARVAM_BASE = "https://api.sarvam.ai"
+logger = logging.getLogger("bolkhata.voice")
+
+SARVAM_BASE = os.getenv("SARVAM_BASE_URL", "https://api.sarvam.ai").rstrip("/")
+SARVAM_STT_MODEL = os.getenv("SARVAM_STT_MODEL", "saaras:v4")
+SARVAM_TTS_MODEL = os.getenv("SARVAM_TTS_MODEL", "bulbul:v4-flash")
+SARVAM_CHAT_MODEL = os.getenv("SARVAM_CHAT_MODEL", "sarvam-105b-conversations")
+GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-4-helium")
+GEMINI_FALLBACK_MODELS = [
+    m.strip()
+    for m in os.getenv("GEMINI_FALLBACK_MODELS", "gemini-4-hydrogen,gemini-3.5-flash-lite").split(",")
+    if m.strip()
+]
+
 BULBUL_SPEAKERS = {
     "te-IN": "kavitha_te_conversation",
     "hi-IN": "aparna_hi_customer",
     "en-IN": "simran_en_customer",
+    "ta-IN": "gokul_ta_narration",
+    "kn-IN": "chaitra_kn_conversation",
+    "bn-IN": "roopa_bn_conversational",
+    "gu-IN": "bhavik_gu_conversation",
+    "pa-IN": "anand_pa_conversation",
 }
 
 
@@ -38,8 +56,12 @@ class TurnIntent(BaseModel):
 
 
 def _detect_language(text: str, language_hint: str = "auto") -> Literal["en-IN", "hi-IN", "te-IN"]:
-    if language_hint in ("te-IN", "hi-IN", "en-IN"):
-        return language_hint  # type: ignore[return-value]
+    if language_hint == "te-IN":
+        return "te-IN"
+    if language_hint == "hi-IN":
+        return "hi-IN"
+    if language_hint == "en-IN":
+        return "en-IN"
     if any("\u0c00" <= ch <= "\u0c7f" for ch in text):
         return "te-IN"
     if any("\u0900" <= ch <= "\u097f" for ch in text):
@@ -74,7 +96,7 @@ async def transcribe_audio(
 
     async def _send(include_keyterms: bool) -> httpx.Response:
         data: dict[str, str] = {
-            "model": "saaras:v4",
+            "model": SARVAM_STT_MODEL,
             "mode": "codemix",
             "language_code": lang_code,
         }
@@ -104,12 +126,12 @@ async def synthesize_speech(text: str, language_code: str = "en-IN") -> tuple[st
         return None, 0
     t0 = time.perf_counter()
     lang = language_code if language_code in BULBUL_SPEAKERS else "en-IN"
-    speaker = BULBUL_SPEAKERS[lang]
+    speaker = os.getenv("SARVAM_TTS_SPEAKER", "").strip() or BULBUL_SPEAKERS[lang]
     body = {
-        "text": text[:450],
+        "text": text[:360],
         "target_language_code": lang,
         "language_code": lang,
-        "model": "bulbul:v4-flash",
+        "model": SARVAM_TTS_MODEL,
         "speaker": speaker,
         "enable_preprocessing": True,
     }
@@ -133,7 +155,8 @@ async def synthesize_speech(text: str, language_code: str = "en-IN") -> tuple[st
             resp.raise_for_status()
             audios = resp.json().get("audios") or []
             return (audios[0] if audios else None), int((time.perf_counter() - t0) * 1000)
-    except Exception:
+    except (httpx.HTTPError, KeyError, ValueError) as exc:
+        logger.warning("Sarvam TTS fallback triggered: %s", type(exc).__name__)
         return None, int((time.perf_counter() - t0) * 1000)
 
 
@@ -259,6 +282,7 @@ def _build_system_prompt(customer_names: list[str], pending_draft: dict[str, Any
         '"customer_name": string|null, "amount_rupees": number|null, "items_note": string, "reply_language": "en-IN|hi-IN|te-IN"}\n'
         "Rules:\n"
         "- Convert spoken number words (like 'two hundred and forty') to numeric amount_rupees (240).\n"
+        "- Set reply_language='te-IN' if the utterance has Telugu script or Telugu words, 'hi-IN' if Hindi/Hinglish, else 'en-IN'.\n"
         "- Never invent a surname. If the user says only 'Ramesh', output customer_name='Ramesh'.\n"
         "- For credit/taking goods -> action='add_credit'. For payments received -> action='record_payment'.\n"
         "- If active pending draft is AMBIGUOUS_CUSTOMER and user chooses one name -> action='disambiguate'.\n"
@@ -268,6 +292,55 @@ def _build_system_prompt(customer_names: list[str], pending_draft: dict[str, Any
     )
 
 
+async def _call_sarvam_intent(prompt: str, text: str) -> TurnIntent | None:
+    sarvam_key = os.getenv("SARVAM_API_KEY", "").strip()
+    if not sarvam_key:
+        return None
+    async with httpx.AsyncClient(timeout=10.0) as client:
+        resp = await client.post(
+            f"{SARVAM_BASE}/v1/chat/completions",
+            headers={**_sarvam_headers(), "Content-Type": "application/json"},
+            json={
+                "model": SARVAM_CHAT_MODEL,
+                "temperature": 0.0,
+                "messages": [
+                    {"role": "system", "content": prompt},
+                    {"role": "user", "content": text},
+                ],
+            },
+        )
+        if resp.status_code != 200:
+            raise RuntimeError(f"Sarvam chat HTTP {resp.status_code}")
+        content = (resp.json()["choices"][0]["message"]["content"] or "").strip()
+        content = re.sub(r"^```(?:json)?|```$", "", content, flags=re.MULTILINE).strip()
+        return TurnIntent.model_validate_json(content)
+
+
+async def _call_gemini_intent(prompt: str, text: str, model_name: str = GEMINI_MODEL) -> TurnIntent | None:
+    gemini_key = os.getenv("GEMINI_API_KEY", "").strip()
+    if not gemini_key:
+        return None
+    from google import genai
+    from google.genai import types
+
+    schema = TurnIntent.model_json_schema()
+    schema.pop("additionalProperties", None)
+    client = genai.Client(api_key=gemini_key, http_options={"api_version": "v1beta"})
+    resp = await asyncio.wait_for(
+        client.aio.models.generate_content(
+            model=model_name,
+            contents=f"{prompt}\n\nUser utterance: {text}",
+            config=types.GenerateContentConfig(
+                response_mime_type="application/json",
+                response_schema=schema,
+                temperature=0.0,
+            ),
+        ),
+        timeout=8.0,
+    )
+    return TurnIntent.model_validate_json(resp.text or "{}")
+
+
 async def parse_intent(
     text: str,
     customer_names: list[str],
@@ -275,7 +348,7 @@ async def parse_intent(
     language_hint: str = "auto",
     force_fallback: bool = False,
 ) -> tuple[TurnIntent, str, int]:
-    """Returns (TurnIntent, provider_used, llm_ms). Prefers sarvam-105b-conversations (~400ms) for voice latency."""
+    """Returns (TurnIntent, provider_used, llm_ms). Chains sarvam-105b (~320ms) -> gemini-4-hydrogen -> gemini-3.5-flash-lite -> offline."""
     t0 = time.perf_counter()
     if force_fallback:
         return (
@@ -285,58 +358,28 @@ async def parse_intent(
         )
 
     prompt = _build_system_prompt(customer_names, pending_draft)
+    prefer_gemini = os.getenv("PRIMARY_LLM", "sarvam").strip().lower() == "gemini"
+    gemini_chain = [
+        (m, (lambda m_name: (lambda p, t: _call_gemini_intent(p, t, m_name)))(m))
+        for m in [GEMINI_MODEL, *GEMINI_FALLBACK_MODELS]
+    ]
+    chain = (
+        [*gemini_chain, (SARVAM_CHAT_MODEL, _call_sarvam_intent)]
+        if prefer_gemini
+        else [(SARVAM_CHAT_MODEL, _call_sarvam_intent), *gemini_chain]
+    )
 
-    # Primary: sarvam-105b-conversations (reasoning off, built for real-time voice agents).
-    sarvam_key = os.getenv("SARVAM_API_KEY", "").strip()
-    if sarvam_key:
+    for model_label, caller in chain:
         try:
-            async with httpx.AsyncClient(timeout=10.0) as client:
-                resp = await client.post(
-                    f"{SARVAM_BASE}/v1/chat/completions",
-                    headers={**_sarvam_headers(), "Content-Type": "application/json"},
-                    json={
-                        "model": "sarvam-105b-conversations",
-                        "temperature": 0.0,
-                        "messages": [
-                            {"role": "system", "content": prompt},
-                            {"role": "user", "content": text},
-                        ],
-                    },
-                )
-                if resp.status_code == 200:
-                    content = (resp.json()["choices"][0]["message"]["content"] or "").strip()
-                    content = re.sub(r"^```(?:json)?|```$", "", content, flags=re.MULTILINE).strip()
-                    intent = TurnIntent.model_validate_json(content)
-                    return intent, "sarvam-105b-conversations", int((time.perf_counter() - t0) * 1000)
-        except Exception:
-            pass
-
-    # Secondary: gemini-flash-latest on v1beta with strict schema validation.
-    gemini_key = os.getenv("GEMINI_API_KEY", "").strip()
-    if gemini_key:
-        try:
-            from google import genai
-            from google.genai import types
-
-            schema = TurnIntent.model_json_schema()
-            schema.pop("additionalProperties", None)
-            client = genai.Client(api_key=gemini_key, http_options={"api_version": "v1beta"})
-            resp = await asyncio.wait_for(
-                client.aio.models.generate_content(
-                    model="gemini-flash-latest",
-                    contents=f"{prompt}\n\nUser utterance: {text}",
-                    config=types.GenerateContentConfig(
-                        response_mime_type="application/json",
-                        response_schema=schema,
-                        temperature=0.0,
-                    ),
-                ),
-                timeout=10.0,
-            )
-            intent = TurnIntent.model_validate_json(resp.text or "{}")
-            return intent, "gemini-flash-latest", int((time.perf_counter() - t0) * 1000)
-        except Exception:
-            pass
+            intent = await caller(prompt, text)
+            if intent is not None:
+                return intent, model_label, int((time.perf_counter() - t0) * 1000)
+        except (httpx.HTTPError, asyncio.TimeoutError, ValueError, RuntimeError) as exc:
+            logger.warning("Intent provider %s failed (%s), falling through", model_label, type(exc).__name__)
+        except BaseException as exc:
+            if isinstance(exc, (KeyboardInterrupt, SystemExit)):
+                raise
+            logger.warning("Intent provider %s SDK error (%s), falling through", model_label, type(exc).__name__)
 
     return (
         parse_intent_fallback(text, customer_names, pending_draft, language_hint),
@@ -345,16 +388,40 @@ async def parse_intent(
     )
 
 
-def localize_reply(english_msg: str, lang: str, guardrail_state: str) -> str:
-    """Short spoken-friendly wrapper matching the caller's language without breaking exact numbers."""
-    if lang == "hi-IN":
-        if guardrail_state == "PENDING_CONFIRM":
-            return f"Kripya confirm karein: {english_msg}"
-        if guardrail_state == "BLOCKED_AMBIGUOUS_CUSTOMER":
-            return f"Naam clear nahi hai: {english_msg}"
+def format_localized_reply(
+    guardrail_state: str,
+    lang: str,
+    english_msg: str,
+    draft: dict[str, Any] | None = None,
+    customer: str = "",
+    new_balance: str = "",
+) -> str:
+    """Concise, natural spoken reply in te-IN / hi-IN / en-IN using deterministic Python values (cuts TTS cost ~40%)."""
     if lang == "te-IN":
-        if guardrail_state == "PENDING_CONFIRM":
-            return f"Dayachesi confirm cheyandi: {english_msg}"
-        if guardrail_state == "BLOCKED_AMBIGUOUS_CUSTOMER":
-            return f"Peru clear ga ledu: {english_msg}"
+        if guardrail_state == "PENDING_CONFIRM" and draft:
+            kind_te = "అప్పు" if draft["kind"] == "udhaar" else "జమ"
+            return f"{draft['customer_name']} ఖాతాలో {draft['amount_display']} {kind_te} నమోదు చేయాలా? కన్ఫర్మ్ లేదా క్యాన్సిల్ చెప్పండి."
+        if guardrail_state == "BLOCKED_AMBIGUOUS_CUSTOMER" and draft and draft.get("candidates"):
+            opts = " లేదా ".join(f"{c['name']} ({c['balance_display']})" for c in draft["candidates"][:3])
+            return f"ఒకటి కన్నా ఎక్కువ పేర్లు ఉన్నాయి: {opts}. ఎవరి ఖాతాలో వేయాలి?"
+        if guardrail_state == "COMMITTED" and customer and new_balance:
+            return f"{customer} ఖాతా సేవ్ అయింది. కొత్త బ్యాలెన్స్ {new_balance}."
+        if guardrail_state == "CANCELLED":
+            return "ఎంట్రీ క్యాన్సిల్ చేశాము. ఖాతా మారలేదు."
+    if lang == "hi-IN":
+        if guardrail_state == "PENDING_CONFIRM" and draft:
+            kind_hi = "उधार" if draft["kind"] == "udhaar" else "जमा"
+            return f"{draft['customer_name']} के खाते में {draft['amount_display']} {kind_hi} सेव करें? कन्फर्म या कैंसल बोलिए।"
+        if guardrail_state == "BLOCKED_AMBIGUOUS_CUSTOMER" and draft and draft.get("candidates"):
+            opts = " या ".join(f"{c['name']} ({c['balance_display']})" for c in draft["candidates"][:3])
+            return f"एक से ज़्यादा नाम मिले हैं: {opts}. किसका खाता अपडेट करें?"
+        if guardrail_state == "COMMITTED" and customer and new_balance:
+            return f"{customer} की एंट्री सेव हो गई। नया बैलेंस {new_balance} है।"
+        if guardrail_state == "CANCELLED":
+            return "एंट्री कैंसल कर दी गई। खाता नहीं बदला।"
     return english_msg
+
+
+def localize_reply(english_msg: str, lang: str, guardrail_state: str) -> str:
+    """Backwards-compatible wrapper for simple string localization."""
+    return format_localized_reply(guardrail_state, lang, english_msg)

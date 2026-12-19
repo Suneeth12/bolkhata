@@ -8,7 +8,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from core.ledger import Ledger, redact_pii
-from core.voice import parse_intent_fallback
+from core.voice import GEMINI_MODEL, format_localized_reply, parse_intent_fallback
 
 
 def _temp_ledger(tmp_path: Path) -> Ledger:
@@ -107,6 +107,16 @@ def test_fallback_parser_ignores_phone_as_amount() -> None:
     assert intent.action == "add_credit"
     assert intent.amount_rupees == 100.0
     assert intent.customer_name == "Ramesh"
+
+
+def test_frontier_model_and_multilingual_replies() -> None:
+    assert GEMINI_MODEL == "gemini-4-helium"
+    draft = {"customer_name": "Sunita Devi", "kind": "jama", "amount_display": "₹500"}
+    te = format_localized_reply("PENDING_CONFIRM", "te-IN", "Confirm ₹500?", draft=draft)
+    hi = format_localized_reply("PENDING_CONFIRM", "hi-IN", "Confirm ₹500?", draft=draft)
+    assert "Sunita Devi" in te and "₹500" in te and "జమ" in te
+    assert "Sunita Devi" in hi and "₹500" in hi and "जमा" in hi
+    assert format_localized_reply("COMMITTED", "en-IN", "Saved.") == "Saved."
 
 
 def test_api_end_to_end(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
