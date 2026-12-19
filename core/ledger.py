@@ -55,7 +55,8 @@ def build_whatsapp_link(
     upi_id: str | None = None,
     last_action: str = "",
 ) -> str:
-    shop = shop_name or os.getenv("SHOP_NAME", "BolKhata Counter")
+    shop = (shop_name if shop_name is not None else os.getenv("SHOP_NAME", "")).strip()
+    at_shop = f" at {shop}" if shop else ""
     raw_upi = upi_id if upi_id is not None else os.getenv("SHOP_UPI_ID", "")
     upi = "" if raw_upi.strip().lower() in ("", "shop@upi", "your@upi") else raw_upi.strip()
     bal_str = format_rupees(balance_paise)
@@ -63,13 +64,13 @@ def build_whatsapp_link(
     if last_action:
         lines.append(last_action)
     if balance_paise > 0:
-        lines.append(f"Your pending balance at {shop} is {bal_str}.")
+        lines.append(f"Your pending balance{at_shop} is {bal_str}.")
         if upi:
             lines.append(f"UPI: {upi}")
     elif balance_paise == 0:
-        lines.append(f"Your balance at {shop} is settled (₹0). Thank you!")
+        lines.append(f"Your balance{at_shop} is settled (₹0). Thank you!")
     else:
-        lines.append(f"Advance credit at {shop}: {format_rupees(abs(balance_paise))}.")
+        lines.append(f"Advance credit{at_shop}: {format_rupees(abs(balance_paise))}.")
     msg = quote("\n".join(lines), safe="")
     digits = re.sub(r"\D", "", phone or "")
     if len(digits) == 10:

@@ -220,7 +220,7 @@ def health() -> dict:
         "sarvam_configured": has_sarvam,
         "gemini_configured": has_gemini,
         "db_backend": ledger.backend_name,
-        "shop_name": os.getenv("SHOP_NAME", "Sri Lakshmi Kirana"),
+        "shop_name": os.getenv("SHOP_NAME", "").strip(),
         "live_turns_today": used,
         "daily_live_turn_cap": DAILY_LIVE_TURN_CAP,
         "models": {
