@@ -60,7 +60,7 @@ class DraftResolveRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     session_id: str = "default"
-    decision: Literal["confirm", "cancel", "disambiguate"]
+    decision: Literal["confirm", "cancel", "disambiguate", "update_amount"]
     chosen_customer_id: int | None = None
     corrected_amount: float | None = None
     silent: bool = True
@@ -112,6 +112,11 @@ async def _execute_intent(
         res = ledger.resolve_draft(session_id, "cancel")
         state = res["guardrail_state"]
         reply = res["message"]
+    elif intent.action == "update_amount" and pending:
+        res = ledger.resolve_draft(session_id, "update_amount", corrected_amount=intent.amount_rupees)
+        state = res["guardrail_state"]
+        reply = res["message"]
+        result_draft = res.get("draft")
     elif intent.action == "disambiguate" and pending:
         matches = ledger.find_customer_matches(intent.customer_name or "")
         chosen_id = matches[0]["id"] if len(matches) == 1 else None

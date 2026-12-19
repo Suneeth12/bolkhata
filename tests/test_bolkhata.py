@@ -147,11 +147,19 @@ def test_api_end_to_end(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None
     )
     assert d1.status_code == 200 and d1.json()["guardrail_state"] == "PENDING_CONFIRM"
 
-    # 3. Confirm -> committed
+    # 3. Spoken amount correction -> updated draft -> confirm -> committed
+    upd = client.post(
+        "/api/turn/text",
+        json={"text": "no, make it 260", "mode": "replay", "session_id": "t"},
+    )
+    assert upd.status_code == 200 and upd.json()["guardrail_state"] == "PENDING_CONFIRM"
+    assert upd.json()["state"]["pending_draft"]["amount_rupees"] == 260.0
+
     d2 = client.post("/api/draft/resolve", json={"session_id": "t", "decision": "confirm"})
     assert d2.status_code == 200
     assert d2.json()["guardrail_state"] == "COMMITTED"
     assert "wa.me" in d2.json()["whatsapp_url"]
+    assert len(d2.json()["state"]["recent_entries"]) >= 5
 
     # 4. Undo -> reverted
     u = client.post("/api/undo", json={"session_id": "t"})

@@ -4,12 +4,11 @@ import difflib
 import json
 import os
 import re
-import sqlite3
 from datetime import datetime, timezone
 from typing import Any
 from urllib.parse import quote
 
-import httpx
+from core.db import SCHEMA_STATEMENTS, Database
 
 PHONE_RE = re.compile(r"(?<!\d)(?:\+91[\s-]?)?[6-9]\d{9}(?!\d)")
 AADHAAR_RE = re.compile(r"(?<!\d)\d{4}[\s-]?\d{4}[\s-]?\d{4}(?!\d)")
@@ -80,159 +79,9 @@ def build_whatsapp_link(
     return f"https://wa.me/?text={msg}"
 
 
-def _turso_value(val: Any) -> dict[str, Any]:
-    if val is None:
-        return {"type": "null"}
-    if isinstance(val, bool):
-        return {"type": "integer", "value": "1" if val else "0"}
-    if isinstance(val, int):
-        return {"type": "integer", "value": str(val)}
-    if isinstance(val, float):
-        return {"type": "float", "value": val}
-    return {"type": "text", "value": str(val)}
-
-
-def _turso_decode(cell: dict[str, Any]) -> Any:
-    t = cell.get("type")
-    if t == "null":
-        return None
-    if t == "integer":
-        return int(cell["value"])
-    if t == "float":
-        return float(cell["value"])
-    return cell.get("value")
-
-
-class _DB:
-    """Thin DB adapter: local SQLite by default, Turso HTTP /v2/pipeline when configured."""
-
-    def __init__(self, db_path: str | None = None) -> None:
-        turso_url = os.getenv("TURSO_DATABASE_URL", "").strip()
-        turso_token = os.getenv("TURSO_AUTH_TOKEN", "").strip()
-        self.turso_enabled = bool(turso_url and turso_token and not db_path)
-        self.turso_url = turso_url.replace("libsql://", "https://").rstrip("/")
-        self.turso_token = turso_token
-
-        if db_path:
-            self.db_path = db_path
-        elif os.getenv("BOLKHATA_DB_PATH"):
-            self.db_path = os.environ["BOLKHATA_DB_PATH"]
-        elif os.getenv("VERCEL") == "1":
-            self.db_path = "/tmp/bolkhata.db"
-        else:
-            self.db_path = os.path.join(os.getcwd(), "bolkhata.db")
-
-    @property
-    def backend_name(self) -> str:
-        return "turso" if self.turso_enabled else "sqlite"
-
-    def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(self.db_path, timeout=10)
-        conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA foreign_keys = ON")
-        return conn
-
-    def _turso_exec(self, sql: str, params: tuple[Any, ...] = ()) -> tuple[list[str], list[list[Any]], int | None]:
-        url = f"{self.turso_url}/v2/pipeline"
-        headers = {"Authorization": f"Bearer {self.turso_token}", "Content-Type": "application/json"}
-        body = {
-            "requests": [
-                {
-                    "type": "execute",
-                    "stmt": {"sql": sql, "args": [_turso_value(p) for p in params]},
-                },
-                {"type": "close"},
-            ]
-        }
-        with httpx.Client(timeout=15.0) as client:
-            resp = client.post(url, headers=headers, json=body)
-            resp.raise_for_status()
-            data = resp.json()
-        first = data["results"][0]
-        if first.get("type") == "error":
-            raise RuntimeError(first.get("error", {}).get("message", "Turso query failed"))
-        result = first["response"]["result"]
-        cols = [c["name"] for c in result.get("cols", [])]
-        rows = [[_turso_decode(cell) for cell in r] for r in result.get("rows", [])]
-        last_id = result.get("last_insert_rowid")
-        return cols, rows, int(last_id) if last_id is not None else None
-
-    def query(self, sql: str, params: tuple[Any, ...] = ()) -> list[dict[str, Any]]:
-        if self.turso_enabled:
-            cols, rows, _ = self._turso_exec(sql, params)
-            return [dict(zip(cols, r)) for r in rows]
-        with self._connect() as conn:
-            cur = conn.execute(sql, params)
-            return [dict(r) for r in cur.fetchall()]
-
-    def execute(self, sql: str, params: tuple[Any, ...] = ()) -> int | None:
-        if self.turso_enabled:
-            _, _, last_id = self._turso_exec(sql, params)
-            return last_id
-        with self._connect() as conn:
-            cur = conn.execute(sql, params)
-            conn.commit()
-            return int(cur.lastrowid) if cur.lastrowid else None
-
-
-SCHEMA_STATEMENTS = [
-    """
-    CREATE TABLE IF NOT EXISTS customers (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        name TEXT NOT NULL UNIQUE,
-        phone TEXT DEFAULT '',
-        created_at TEXT NOT NULL
-    )
-    """,
-    """
-    CREATE TABLE IF NOT EXISTS entries (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        customer_id INTEGER NOT NULL,
-        kind TEXT NOT NULL CHECK(kind IN ('udhaar','jama')),
-        amount_paise INTEGER NOT NULL CHECK(amount_paise > 0),
-        note TEXT DEFAULT '',
-        status TEXT NOT NULL DEFAULT 'COMMITTED' CHECK(status IN ('COMMITTED','REVERSED')),
-        created_at TEXT NOT NULL,
-        FOREIGN KEY(customer_id) REFERENCES customers(id)
-    )
-    """,
-    """
-    CREATE TABLE IF NOT EXISTS pending_drafts (
-        session_id TEXT PRIMARY KEY,
-        customer_id INTEGER,
-        customer_name TEXT,
-        candidate_ids_json TEXT DEFAULT '[]',
-        kind TEXT NOT NULL,
-        amount_paise INTEGER NOT NULL,
-        note TEXT DEFAULT '',
-        reason TEXT NOT NULL,
-        created_at TEXT NOT NULL
-    )
-    """,
-    """
-    CREATE TABLE IF NOT EXISTS traces (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        session_id TEXT NOT NULL,
-        mode TEXT NOT NULL,
-        raw_transcript TEXT NOT NULL,
-        redacted_transcript TEXT NOT NULL,
-        language TEXT DEFAULT 'auto',
-        keyterms_count INTEGER DEFAULT 0,
-        intent_json TEXT NOT NULL,
-        guardrail_state TEXT NOT NULL,
-        stt_ms INTEGER DEFAULT 0,
-        llm_ms INTEGER DEFAULT 0,
-        tts_ms INTEGER DEFAULT 0,
-        error TEXT DEFAULT '',
-        created_at TEXT NOT NULL
-    )
-    """,
-]
-
-
 class Ledger:
     def __init__(self, db_path: str | None = None) -> None:
-        self.db = _DB(db_path=db_path)
+        self.db = Database(db_path=db_path)
         self.init_schema()
         self.seed_if_empty()
 
@@ -307,11 +156,22 @@ class Ledger:
         q = re.sub(r"\s+", " ", (query or "").strip().lower())
         if not q:
             return []
-        customers = self.db.query("SELECT id, name, phone FROM customers ORDER BY name ASC")
-        enriched = []
-        for c in customers:
-            bal = self.get_customer_balance_paise(c["id"])
-            enriched.append({**c, "balance_paise": bal, "balance_display": format_rupees(bal)})
+        customers = self.db.query(
+            """
+            SELECT c.id, c.name, c.phone,
+                   COALESCE(SUM(CASE WHEN e.status='COMMITTED' AND e.kind='udhaar' THEN e.amount_paise
+                                     WHEN e.status='COMMITTED' AND e.kind='jama' THEN -e.amount_paise
+                                     ELSE 0 END), 0) AS balance_paise
+            FROM customers c
+            LEFT JOIN entries e ON e.customer_id = c.id
+            GROUP BY c.id, c.name, c.phone
+            ORDER BY c.name ASC
+            """
+        )
+        enriched = [
+            {**c, "balance_paise": int(c["balance_paise"]), "balance_display": format_rupees(int(c["balance_paise"]))}
+            for c in customers
+        ]
 
         # Token/prefix containment runs first so "ramesh" intentionally collides with
         # both "Ramesh" and "Ramesh Babu" and triggers the disambiguation guardrail.
@@ -520,6 +380,26 @@ class Ledger:
                 "draft": self.get_pending_draft(session_id),
             }
 
+        if decision == "update_amount":
+            if corrected_amount is None or corrected_amount <= 0 or corrected_amount > MAX_AMOUNT_RUPEES:
+                return {
+                    "guardrail_state": "BLOCKED_INVALID_AMOUNT",
+                    "message": f"Blocked: please say a valid amount between ₹1 and ₹{int(MAX_AMOUNT_RUPEES):,}.",
+                    "draft": draft,
+                }
+            new_paise = int(round(corrected_amount * 100))
+            self.db.execute(
+                "UPDATE pending_drafts SET amount_paise = ? WHERE session_id = ?",
+                (new_paise, session_id),
+            )
+            updated = self.get_pending_draft(session_id)
+            label = "udhaar (credit)" if draft["kind"] == "udhaar" else "jama (payment)"
+            return {
+                "guardrail_state": "PENDING_CONFIRM",
+                "message": f"Updated amount to {format_rupees(new_paise)} {label} for {draft['customer_name']}. Say confirm or cancel.",
+                "draft": updated,
+            }
+
         if decision == "confirm":
             if draft["reason"] == "AMBIGUOUS_CUSTOMER" and not draft["customer_id"]:
                 return {
@@ -660,27 +540,52 @@ class Ledger:
         return int(rows[0]["cnt"]) if rows else 0
 
     def get_snapshot(self, session_id: str = "default") -> dict[str, Any]:
-        customers_raw = self.db.query("SELECT id, name, phone FROM customers ORDER BY name ASC")
+        # Single aggregate query eliminates N+1 round-trips over cloud Turso HTTP.
+        customers_raw = self.db.query(
+            """
+            SELECT c.id, c.name, c.phone,
+                   COALESCE(SUM(CASE WHEN e.status='COMMITTED' AND e.kind='udhaar' THEN e.amount_paise
+                                     WHEN e.status='COMMITTED' AND e.kind='jama' THEN -e.amount_paise
+                                     ELSE 0 END), 0) AS balance_paise
+            FROM customers c
+            LEFT JOIN entries e ON e.customer_id = c.id
+            GROUP BY c.id, c.name, c.phone
+            ORDER BY c.name ASC
+            """
+        )
+        recent_rows = self.db.query(
+            """
+            SELECT e.id, e.customer_id, c.name AS customer_name, e.kind, e.amount_paise, e.note, e.status, e.created_at
+            FROM entries e
+            JOIN customers c ON c.id = e.customer_id
+            ORDER BY e.id DESC
+            LIMIT 25
+            """
+        )
+        last_by_customer: dict[int, dict[str, Any]] = {}
+        recent_entries = []
+        for lr in recent_rows:
+            entry_view = {
+                "id": lr["id"],
+                "customer_id": lr["customer_id"],
+                "customer_name": lr["customer_name"],
+                "kind": lr["kind"],
+                "amount_paise": int(lr["amount_paise"]),
+                "amount_display": format_rupees(int(lr["amount_paise"])),
+                "note": lr["note"] or "",
+                "status": lr["status"],
+                "created_at": lr["created_at"],
+            }
+            recent_entries.append(entry_view)
+            if lr["customer_id"] not in last_by_customer:
+                last_by_customer[lr["customer_id"]] = entry_view
+
         customers = []
         total_receivable_paise = 0
         for c in customers_raw:
-            bal = self.get_customer_balance_paise(c["id"])
+            bal = int(c["balance_paise"])
             if bal > 0:
                 total_receivable_paise += bal
-            last_rows = self.db.query(
-                "SELECT kind, amount_paise, note, status, created_at FROM entries WHERE customer_id = ? ORDER BY id DESC LIMIT 1",
-                (c["id"],),
-            )
-            last_entry = None
-            if last_rows:
-                lr = last_rows[0]
-                last_entry = {
-                    "kind": lr["kind"],
-                    "amount_display": format_rupees(lr["amount_paise"]),
-                    "note": lr["note"] or "",
-                    "status": lr["status"],
-                    "created_at": lr["created_at"],
-                }
             customers.append(
                 {
                     "id": c["id"],
@@ -688,34 +593,33 @@ class Ledger:
                     "phone_masked": (c["phone"][-4:].rjust(len(c["phone"]), "*") if c["phone"] else ""),
                     "balance_paise": bal,
                     "balance_display": format_rupees(bal),
-                    "last_entry": last_entry,
+                    "last_entry": last_by_customer.get(c["id"]),
                     "whatsapp_url": build_whatsapp_link(c["name"], c["phone"] or "", bal),
                 }
             )
 
         today_prefix = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-        col_rows = self.db.query(
-            "SELECT COALESCE(SUM(amount_paise), 0) AS total FROM entries WHERE kind='jama' AND status='COMMITTED' AND created_at LIKE ?",
+        stats_rows = self.db.query(
+            """
+            SELECT
+                (SELECT COALESCE(SUM(amount_paise), 0) FROM entries WHERE kind='jama' AND status='COMMITTED' AND created_at LIKE ?) AS collected_today,
+                (SELECT COUNT(*) FROM traces WHERE guardrail_state LIKE 'BLOCKED_%') AS blocked_count
+            """,
             (f"{today_prefix}%",),
         )
-        collected_today_paise = int(col_rows[0]["total"]) if col_rows else 0
-
-        blocked_rows = self.db.query(
-            "SELECT COUNT(*) AS cnt FROM traces WHERE guardrail_state LIKE 'BLOCKED_%'"
-        )
-        blocked_count = int(blocked_rows[0]["cnt"]) if blocked_rows else 0
+        collected_today_paise = int(stats_rows[0]["collected_today"]) if stats_rows else 0
+        blocked_count = int(stats_rows[0]["blocked_count"]) if stats_rows else 0
 
         trace_rows = self.db.query(
             "SELECT id, session_id, mode, redacted_transcript, language, keyterms_count, intent_json, guardrail_state, stt_ms, llm_ms, tts_ms, error, created_at FROM traces ORDER BY id DESC LIMIT 20"
         )
-        traces = []
-        for tr in trace_rows:
-            traces.append(
-                {
-                    **{k: tr[k] for k in tr if k != "intent_json"},
-                    "intent": json.loads(tr["intent_json"] or "{}"),
-                }
-            )
+        traces = [
+            {
+                **{k: tr[k] for k in tr if k != "intent_json"},
+                "intent": json.loads(tr["intent_json"] or "{}"),
+            }
+            for tr in trace_rows
+        ]
 
         return {
             "db_backend": self.backend_name,
@@ -728,6 +632,7 @@ class Ledger:
                 "customer_count": len(customers),
             },
             "customers": customers,
+            "recent_entries": recent_entries,
             "pending_draft": self.get_pending_draft(session_id),
             "traces": traces,
         }

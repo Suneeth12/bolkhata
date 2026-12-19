@@ -468,29 +468,51 @@
       <section class="stack">
         <div class="panel">
           <div class="panel-head">
-            <h2>Khata Balances</h2>
+            <div style="display:flex; gap:8px; align-items:center;">
+              <h2 id="khataTitle">Khata Balances</h2>
+              <button id="tabBalances" class="sm primary" type="button">Balances</button>
+              <button id="tabHistory" class="sm" type="button">History</button>
+            </div>
             <div style="display:flex; gap:8px;">
               <button id="undoBtn" class="sm" type="button">Undo last</button>
               <button id="resetBtn" class="sm" type="button">Reset demo</button>
             </div>
           </div>
-          <table>
-            <thead>
-              <tr>
-                <th>Customer</th>
-                <th>Last entry</th>
-                <th style="text-align:right;">Balance</th>
-                <th style="text-align:right;">Reminder</th>
-              </tr>
-            </thead>
-            <tbody id="ledgerBody"></tbody>
-          </table>
 
-          <form id="addCustForm" class="add-row">
-            <input type="text" name="name" placeholder="Add customer name" required />
-            <input type="text" name="phone" placeholder="10-digit phone (optional)" />
-            <button class="sm" type="submit">Add customer</button>
-          </form>
+          <div id="balancesView">
+            <input type="text" id="custFilter" placeholder="Filter customers..." style="width:100%; margin-bottom:10px;" />
+            <table>
+              <thead>
+                <tr>
+                  <th>Customer</th>
+                  <th>Last entry</th>
+                  <th style="text-align:right;">Balance</th>
+                  <th style="text-align:right;">Reminder</th>
+                </tr>
+              </thead>
+              <tbody id="ledgerBody"></tbody>
+            </table>
+
+            <form id="addCustForm" class="add-row">
+              <input type="text" name="name" placeholder="Add customer name" required />
+              <input type="text" name="phone" placeholder="10-digit phone (optional)" />
+              <button class="sm" type="submit">Add customer</button>
+            </form>
+          </div>
+
+          <div id="historyView" style="display:none;">
+            <table>
+              <thead>
+                <tr>
+                  <th>Customer</th>
+                  <th>Type &amp; Note</th>
+                  <th style="text-align:right;">Amount</th>
+                  <th style="text-align:right;">Status</th>
+                </tr>
+              </thead>
+              <tbody id="historyBody"></tbody>
+            </table>
+          </div>
         </div>
 
         <div class="panel">
@@ -533,6 +555,12 @@
       bannerActions: document.getElementById("bannerActions"),
       transcriptBox: document.getElementById("transcriptBox"),
       ledgerBody: document.getElementById("ledgerBody"),
+      historyBody: document.getElementById("historyBody"),
+      balancesView: document.getElementById("balancesView"),
+      historyView: document.getElementById("historyView"),
+      tabBalances: document.getElementById("tabBalances"),
+      tabHistory: document.getElementById("tabHistory"),
+      custFilter: document.getElementById("custFilter"),
       traceBox: document.getElementById("traceBox"),
       undoBtn: document.getElementById("undoBtn"),
       resetBtn: document.getElementById("resetBtn"),
@@ -540,6 +568,7 @@
     };
 
     const messages = [];
+    let latestState = null;
     let audioCtx = null;
     let mediaStream = null;
     let scriptNode = null;
@@ -602,10 +631,23 @@
         const noteText = draft.note ? ` · ${draft.note}` : "";
         els.bannerMsg.textContent = `${draft.customer_name} · ${kindLabel} · ${draft.amount_display}${noteText}`;
 
+        const amtInput = document.createElement("input");
+        amtInput.type = "number";
+        amtInput.min = "1";
+        amtInput.max = "100000";
+        amtInput.step = "1";
+        amtInput.value = String(draft.amount_rupees);
+        amtInput.ariaLabel = "Edit amount in rupees";
+        amtInput.style.width = "96px";
+        els.bannerActions.appendChild(amtInput);
+
         const confirmBtn = document.createElement("button");
         confirmBtn.className = "teal sm";
         confirmBtn.textContent = "Confirm & save";
-        confirmBtn.onclick = () => resolveDraft("confirm");
+        confirmBtn.onclick = () => {
+          const edited = Number(amtInput.value);
+          resolveDraft("confirm", null, Number.isFinite(edited) && edited > 0 ? edited : null);
+        };
         els.bannerActions.appendChild(confirmBtn);
       }
 
@@ -618,12 +660,18 @@
 
     function renderState(state) {
       if (!state) return;
+      latestState = state;
       els.dbBadge.textContent = state.db_backend === "turso" ? "Turso HTTP DB" : "SQLite";
       els.mReceivable.textContent = state.summary.total_receivable_display;
       els.mCollected.textContent = state.summary.collected_today_display;
       els.mBlocked.textContent = String(state.summary.blocked_writes);
 
-      els.ledgerBody.innerHTML = state.customers.map(c => {
+      const q = (els.custFilter.value || "").trim().toLowerCase();
+      const filtered = q
+        ? state.customers.filter(c => c.name.toLowerCase().includes(q))
+        : state.customers;
+
+      els.ledgerBody.innerHTML = filtered.map(c => {
         const last = c.last_entry
           ? `${c.last_entry.kind} ${c.last_entry.amount_display}${c.last_entry.status === "REVERSED" ? " (rev)" : ""}`
           : "None";
@@ -635,6 +683,20 @@
           <td style="text-align:right;"><a class="wa-link" target="_blank" rel="noopener" href="${esc(c.whatsapp_url)}">WhatsApp</a></td>
         </tr>`;
       }).join("");
+
+      const entries = state.recent_entries || [];
+      els.historyBody.innerHTML = entries.length
+        ? entries.map(e => {
+            const cls = e.kind === "udhaar" ? "due" : "clear";
+            const stCls = e.status === "COMMITTED" ? "committed" : "err";
+            return `<tr>
+              <td><strong>${esc(e.customer_name)}</strong></td>
+              <td class="muted">${esc(e.kind)}${e.note ? " · " + esc(e.note) : ""}</td>
+              <td class="num ${cls}">${esc(e.amount_display)}</td>
+              <td style="text-align:right;"><span class="state-tag ${stCls}">${esc(e.status)}</span></td>
+            </tr>`;
+          }).join("")
+        : '<tr><td colspan="4" class="muted">No entries yet.</td></tr>';
 
       renderBanner(state.pending_draft);
 
@@ -710,7 +772,7 @@
       }
     }
 
-    async function resolveDraft(decision, chosenCustomerId = null) {
+    async function resolveDraft(decision, chosenCustomerId = null, correctedAmount = null) {
       const res = await fetch("/api/draft/resolve", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -718,6 +780,7 @@
           session_id: sessionId,
           decision,
           chosen_customer_id: chosenCustomerId,
+          corrected_amount: correctedAmount,
           silent: els.silentToggle.checked,
         }),
       });
@@ -845,13 +908,33 @@
       showNotice(esc(data.message));
       renderState(data.state);
     };
+    els.tabBalances.onclick = () => {
+      els.balancesView.style.display = "block";
+      els.historyView.style.display = "none";
+      els.tabBalances.className = "sm primary";
+      els.tabHistory.className = "sm";
+    };
+    els.tabHistory.onclick = () => {
+      els.balancesView.style.display = "none";
+      els.historyView.style.display = "block";
+      els.tabHistory.className = "sm primary";
+      els.tabBalances.className = "sm";
+    };
+    els.custFilter.oninput = () => renderState(latestState);
     els.resetBtn.onclick = async () => {
-      const res = await fetch("/api/reset", { method: "POST" });
-      const data = await res.json();
-      messages.length = 0;
-      els.transcriptBox.innerHTML = '<div class="muted">Demo reset. Ready for a new turn.</div>';
-      els.statusNotice.style.display = "none";
-      renderState(data.state);
+      try {
+        els.resetBtn.disabled = true;
+        const res = await fetch("/api/reset", { method: "POST" });
+        const data = await res.json();
+        messages.length = 0;
+        els.transcriptBox.innerHTML = '<div class="muted">Demo reset. Ready for a new turn.</div>';
+        els.statusNotice.style.display = "none";
+        renderState(data.state);
+      } catch (err) {
+        showNotice("Reset failed: " + esc(err.message), true);
+      } finally {
+        els.resetBtn.disabled = false;
+      }
     };
     els.addCustForm.onsubmit = async (e) => {
       e.preventDefault();

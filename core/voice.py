@@ -46,6 +46,7 @@ class TurnIntent(BaseModel):
         "confirm",
         "cancel",
         "disambiguate",
+        "update_amount",
         "undo",
         "clarify",
     ]
@@ -226,7 +227,14 @@ def parse_intent_fallback(
     if pending_draft:
         if any(w in low for w in ("confirm", "yes", "ok", "okay", "save", "haan", "avunu", "sare", "correct")):
             return TurnIntent(action="confirm", reply_language=lang)
+        if any(w in low for w in ("make it", "change to", "not ", "actually")):
+            new_amt = _extract_amount(text)
+            if new_amt is not None:
+                return TurnIntent(action="update_amount", amount_rupees=new_amt, reply_language=lang)
         if any(w in low for w in ("cancel", "no", "stop", "nahi", "vaddu", "drop", "wrong")):
+            new_amt = _extract_amount(text)
+            if new_amt is not None:
+                return TurnIntent(action="update_amount", amount_rupees=new_amt, reply_language=lang)
             return TurnIntent(action="cancel", reply_language=lang)
         if pending_draft.get("reason") == "AMBIGUOUS_CUSTOMER":
             for cand in pending_draft.get("candidates", []):
@@ -278,7 +286,7 @@ def _build_system_prompt(customer_names: list[str], pending_draft: dict[str, Any
         f"Known customers: {', '.join(customer_names) or 'None'}\n"
         f"Active pending draft: {draft_txt}\n"
         "Return strictly ONE JSON object with ONLY these exact keys:\n"
-        '{"action": "add_credit|record_payment|check_balance|confirm|cancel|disambiguate|undo|clarify", '
+        '{"action": "add_credit|record_payment|check_balance|confirm|cancel|disambiguate|update_amount|undo|clarify", '
         '"customer_name": string|null, "amount_rupees": number|null, "items_note": string, "reply_language": "en-IN|hi-IN|te-IN"}\n'
         "Rules:\n"
         "- Convert spoken number words (like 'two hundred and forty') to numeric amount_rupees (240).\n"
@@ -286,6 +294,7 @@ def _build_system_prompt(customer_names: list[str], pending_draft: dict[str, Any
         "- Never invent a surname. If the user says only 'Ramesh', output customer_name='Ramesh'.\n"
         "- For credit/taking goods -> action='add_credit'. For payments received -> action='record_payment'.\n"
         "- If active pending draft is AMBIGUOUS_CUSTOMER and user chooses one name -> action='disambiguate'.\n"
+        "- If active pending draft exists and user corrects the amount (e.g. 'no make it 240') -> action='update_amount' with new amount_rupees.\n"
         "- If user confirms pending draft -> action='confirm'. Cancels -> action='cancel'.\n"
         "- Ignore phone numbers when extracting amount_rupees.\n"
         "- No extra keys, no markdown fences, no commentary."
