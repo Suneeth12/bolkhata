@@ -55,7 +55,7 @@ pytest -v
 - `core/ledger.py` - Synthetic dummy seed contacts, dynamic customer phone add/update, `0.82` fuzzy matching, 2-step draft/confirm state machine, immutable undo, `wa.me` link builder, PII redaction, JSONL trace export.
 - `core/voice.py` - Sarvam `saaras:v4` STT, `bulbul:v4-flash` TTS, keep-alive HTTP pooling, strict Pydantic `TurnIntent` schema (including `update_customer` and `end_session`), Gemini/Sarvam/offline parser chain, native Telugu/Hindi read-backs.
 - `public/index.html` - Single-screen responsive counter UI (1920x1080 desktop to 360px mobile) with pure-JS 16kHz mono PCM WAV recorder, continuous hands-free RMS VAD loop, `End voice` / `Mute audio` controls, conditional confirmation banner, live ledger, and trace panel.
-- `tests/test_bolkhata.py` - 18 unit and API tests covering every guardrail, disambiguation, mid-draft rename, `end_session`, fast-path intents, optional `SHOP_NAME`, phone updates, and PII rule.
+- `tests/test_bolkhata.py` - 18 unit and API tests covering every guardrail, disambiguation, mid-draft rename, `end_session`, fast-path intents, `SHOP_NAME` default/override, phone updates, and PII rule.
 
 ## Submission Notes
 

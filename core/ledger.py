@@ -55,7 +55,7 @@ def build_whatsapp_link(
     upi_id: str | None = None,
     last_action: str = "",
 ) -> str:
-    shop = (shop_name if shop_name is not None else os.getenv("SHOP_NAME", "")).strip()
+    shop = (shop_name if shop_name is not None else os.getenv("SHOP_NAME", "Kirana Shop")).strip() or "Kirana Shop"
     at_shop = f" at {shop}" if shop else ""
     raw_upi = upi_id if upi_id is not None else os.getenv("SHOP_UPI_ID", "")
     upi = "" if raw_upi.strip().lower() in ("", "shop@upi", "your@upi") else raw_upi.strip()
