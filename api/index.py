@@ -143,6 +143,9 @@ async def _execute_intent(
         res = ledger.undo_last_entry()
         state = "REVERSED" if res["reversed"] else "NO_ENTRY"
         reply = res["message"]
+    elif intent.action == "end_session":
+        state = "SESSION_ENDED"
+        reply = "Voice session paused. Tap to speak anytime."
     elif intent.action == "confirm":
         res = ledger.resolve_draft(session_id, "confirm")
         state = res["guardrail_state"]

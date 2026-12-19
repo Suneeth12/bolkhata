@@ -640,9 +640,25 @@
     let pcmChunks = [];
     let recording = false;
     let handsFreeActive = false;
+    let relistenTimer = null;
     let heardSpeech = false;
     let lastSpeechAt = 0;
     let recStartedAt = 0;
+
+    function endHandsFree(statusText = "Speak in Telugu, Hindi, or English.") {
+      handsFreeActive = false;
+      if (relistenTimer) { clearTimeout(relistenTimer); relistenTimer = null; }
+      if (recTimer) { clearInterval(recTimer); recTimer = null; }
+      recording = false;
+      if (scriptNode) { scriptNode.onaudioprocess = null; scriptNode.disconnect(); scriptNode = null; }
+      if (mediaStream) { mediaStream.getTracks().forEach(t => t.stop()); mediaStream = null; }
+      if (audioCtx) { audioCtx.close().catch(() => {}); audioCtx = null; }
+      els.replyAudio.pause();
+      els.micBtn.className = "primary";
+      els.micBtn.disabled = busy;
+      document.getElementById("micBtnLabel").textContent = "Tap to speak";
+      els.micStatus.textContent = statusText;
+    }
 
     function safeWaUrl(url) {
       return typeof url === "string" && url.startsWith("https://wa.me/") ? url : "#";
@@ -650,7 +666,8 @@
 
     function setBusy(state) {
       busy = state;
-      els.micBtn.disabled = state && !recording;
+      // Keep mic button enabled during hands-free so one tap always ends the session cleanly.
+      els.micBtn.disabled = state && !recording && !handsFreeActive;
       document.querySelectorAll("[data-replay], #textForm button, #undoBtn").forEach(b => { b.disabled = state; });
     }
 
@@ -944,8 +961,6 @@
       const btnLabel = document.getElementById("micBtnLabel");
       recording = false;
       if (recTimer) { clearInterval(recTimer); recTimer = null; }
-      els.micBtn.className = "primary";
-      btnLabel.textContent = "Tap to speak";
 
       const hadVoice = heardSpeech;
       const rate = audioCtx ? audioCtx.sampleRate : 48000;
@@ -954,13 +969,21 @@
       if (audioCtx) { await audioCtx.close().catch(() => {}); audioCtx = null; }
 
       if (manualCancelIfSilent && !hadVoice) {
-        handsFreeActive = false;
-        els.micStatus.textContent = "Speak in Telugu, Hindi, or English.";
+        endHandsFree("Voice paused after silence. Tap to speak anytime.");
         return;
       }
 
+      if (handsFreeActive) {
+        els.micBtn.className = "recording";
+        btnLabel.textContent = "End voice";
+      } else {
+        els.micBtn.className = "primary";
+        btnLabel.textContent = "Tap to speak";
+      }
       els.micStatus.textContent = "Checking…";
       setBusy(true);
+      let shouldAutoContinue = false;
+      let audioPlayed = false;
       try {
         const wavBlob = encodeWav16k(pcmChunks, rate);
         const fd = new FormData();
@@ -972,9 +995,8 @@
         const res = await fetch("/api/turn/audio", { method: "POST", body: fd });
         const data = await res.json();
         if (!res.ok) {
-          handsFreeActive = false;
+          endHandsFree("Speak in Telugu, Hindi, or English.");
           showNotice(esc(data.detail || "Audio turn failed"), true);
-          els.micStatus.textContent = "Speak in Telugu, Hindi, or English.";
           await loadState();
           return;
         }
@@ -986,26 +1008,44 @@
           showNotice(`Saved. <a target="_blank" rel="noopener" href="${esc(safeWaUrl(data.whatsapp_url))}">Open WhatsApp receipt</a>`);
         }
 
-        const shouldAutoContinue = Boolean(handsFreeActive && data.state && data.state.pending_draft && !els.silentToggle.checked);
+        // Stay continuously open across multi-turn flows (disambiguate, rename, confirm, next entry)
+        // until the user taps End voice, says a closing phrase ("done"/"bye"), or stays silent.
+        shouldAutoContinue = Boolean(
+          handsFreeActive && data.guardrail_state !== "SESSION_ENDED" && !els.silentToggle.checked
+        );
+        if (!shouldAutoContinue) {
+          handsFreeActive = false;
+          els.micBtn.className = "primary";
+          btnLabel.textContent = "Tap to speak";
+        }
         els.micStatus.textContent = shouldAutoContinue
-          ? "Speaking… will listen for your reply."
-          : `Done (STT ${data.trace.stt_ms}ms, LLM ${data.trace.llm_ms}ms, TTS ${data.trace.tts_ms}ms).`;
+          ? "Speaking… will listen again (say 'done' or tap End voice)."
+          : data.guardrail_state === "SESSION_ENDED"
+            ? "Voice paused. Tap to speak anytime."
+            : `Done (STT ${data.trace.stt_ms}ms, LLM ${data.trace.llm_ms}ms, TTS ${data.trace.tts_ms}ms).`;
 
+        audioPlayed = true;
         playBase64Audio(data.audio_base64, () => {
-          if (shouldAutoContinue && !recording && !busy) {
-            setTimeout(() => {
+          if (shouldAutoContinue && handsFreeActive && !recording) {
+            if (relistenTimer) clearTimeout(relistenTimer);
+            relistenTimer = setTimeout(() => {
+              relistenTimer = null;
               if (handsFreeActive && !recording && !busy) startListening();
             }, 250);
-          } else if (!shouldAutoContinue) {
-            handsFreeActive = false;
+          } else if (!handsFreeActive) {
+            els.micBtn.className = "primary";
+            btnLabel.textContent = "Tap to speak";
           }
         });
       } catch (err) {
-        handsFreeActive = false;
+        endHandsFree("Speak in Telugu, Hindi, or English.");
         showNotice("Upload failed: " + esc(err.message), true);
-        els.micStatus.textContent = "Speak in Telugu, Hindi, or English.";
       } finally {
         setBusy(false);
+        if (!audioPlayed && !handsFreeActive) {
+          els.micBtn.className = "primary";
+          btnLabel.textContent = "Tap to speak";
+        }
       }
     }
 
@@ -1041,7 +1081,7 @@
             lastSpeechAt = now;
           } else if (heardSpeech && (now - lastSpeechAt) >= 1300) {
             stopAndSend(false);
-          } else if (!heardSpeech && (now - recStartedAt) >= 8000) {
+          } else if (!heardSpeech && (now - recStartedAt) >= 12000) {
             stopAndSend(true);
           }
         };
@@ -1058,7 +1098,7 @@
           btnLabel.textContent = `Listening (${m}:${s})`;
           if (recSeconds >= 14) stopAndSend(false);
         }, 1000);
-        els.micStatus.textContent = "Listening… speak now (auto-sends on pause).";
+        els.micStatus.textContent = "Listening… say 'done' or tap End voice to stop.";
       } catch (err) {
         handsFreeActive = false;
         let hint = "Open this link in Chrome/Brave and allow Microphone in browser and device Settings.";
@@ -1078,8 +1118,8 @@
 
     async function toggleMic() {
       els.micBtn.blur();
-      if (recording) {
-        await stopAndSend(true);
+      if (handsFreeActive || recording) {
+        endHandsFree("Voice paused. Tap to speak anytime.");
         return;
       }
       handsFreeActive = true;

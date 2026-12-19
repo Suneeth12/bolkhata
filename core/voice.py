@@ -61,6 +61,7 @@ class TurnIntent(BaseModel):
         "update_amount",
         "update_customer",
         "undo",
+        "end_session",
         "clarify",
     ]
     customer_name: str | None = None
@@ -238,6 +239,14 @@ def parse_intent_fallback(
     if any(w in low for w in ("undo", "revert", "reverse last", "pichla hatao", "venakki")):
         return TurnIntent(action="undo", reply_language=lang)
 
+    if any(w in low for w in ("stop listening", "close mic", "end voice", "close voice", "goodbye", "bye")):
+        return TurnIntent(action="end_session", reply_language=lang)
+    if not pending_draft and re.fullmatch(
+        r"(?:done|close|exit|stop|that'?s all|nothing else|all done|bas|band karo|aapeyi|chalu|pause)[.!?]*",
+        low,
+    ):
+        return TurnIntent(action="end_session", reply_language=lang)
+
     if pending_draft:
         if any(w in low for w in ("confirm", "yes", "ok", "okay", "save", "haan", "avunu", "sare", "correct")):
             return TurnIntent(action="confirm", reply_language=lang)
@@ -319,7 +328,7 @@ def _build_system_prompt(customer_names: list[str], pending_draft: dict[str, Any
         f"Known customers: {', '.join(customer_names) or 'None'}\n"
         f"Active pending draft: {draft_txt}\n"
         "Return strictly ONE JSON object with ONLY these exact keys:\n"
-        '{"action": "add_credit|record_payment|check_balance|confirm|cancel|disambiguate|update_amount|update_customer|undo|clarify", '
+        '{"action": "add_credit|record_payment|check_balance|confirm|cancel|disambiguate|update_amount|update_customer|undo|end_session|clarify", '
         '"customer_name": string|null, "amount_rupees": number|null, "items_note": string, "reply_language": "en-IN|hi-IN|te-IN"}\n'
         "Rules:\n"
         "- Convert spoken number words (like 'two hundred and forty') to numeric amount_rupees (240).\n"
@@ -330,6 +339,7 @@ def _build_system_prompt(customer_names: list[str], pending_draft: dict[str, Any
         "- If active pending draft exists and user changes the customer to a DIFFERENT or NEW name (e.g. 'no change name to Kiran' or 'put it on Rameshwar') -> action='update_customer' with the new customer_name.\n"
         "- If active pending draft exists and user corrects the amount (e.g. 'no make it 240') -> action='update_amount' with new amount_rupees.\n"
         "- If user confirms pending draft -> action='confirm'. Cancels -> action='cancel'.\n"
+        "- If user explicitly wants to stop/close the voice session ('stop listening', 'close mic', 'bye', or 'done'/'that's all' when no draft is pending) -> action='end_session'.\n"
         "- Ignore phone numbers when extracting amount_rupees.\n"
         "- No extra keys, no markdown fences, no commentary."
     )
@@ -453,6 +463,8 @@ def format_localized_reply(
             return f"{customer} ఖాతా సేవ్ అయింది. కొత్త బ్యాలెన్స్ {new_balance}."
         if guardrail_state == "CANCELLED":
             return "ఎంట్రీ క్యాన్సిల్ చేశాము. ఖాతా మారలేదు."
+        if guardrail_state == "SESSION_ENDED":
+            return "వాయిస్ సెషన్ ఆపాము. మళ్ళీ మాట్లాడటానికి బటన్ నొక్కండి."
     if lang == "hi-IN":
         if guardrail_state in ("PENDING_CONFIRM", "PENDING_NEW_CUSTOMER") and draft:
             kind_hi = "उधार" if draft["kind"] == "udhaar" else "जमा"
@@ -466,4 +478,6 @@ def format_localized_reply(
             return f"{customer} की एंट्री सेव हो गई। नया बैलेंस {new_balance} है।"
         if guardrail_state == "CANCELLED":
             return "एंट्री कैंसल कर दी गई। खाता नहीं बदला।"
+        if guardrail_state == "SESSION_ENDED":
+            return "वॉइस सेशन बंद किया गया। फिर बात करने के लिए टैप करें।"
     return english_msg

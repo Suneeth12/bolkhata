@@ -254,3 +254,18 @@ def test_spoken_exact_disambiguation_and_mid_draft_name_change(tmp_path, monkeyp
     assert t4.json()["guardrail_state"] == "COMMITTED"
     rameshwar = next(c for c in t4.json()["state"]["customers"] if c["name"] == "Rameshwar")
     assert rameshwar["balance_display"] == "₹550"
+
+    # 5. Spoken "done" with no pending draft ends the continuous voice session cleanly
+    t5 = client.post("/api/turn/text", json={"text": "done", "mode": "replay", "session_id": "v1"})
+    assert t5.status_code == 200
+    assert t5.json()["guardrail_state"] == "SESSION_ENDED"
+
+
+def test_end_session_voice_phrases(monkeypatch) -> None:
+    monkeypatch.delenv("SARVAM_API_KEY", raising=False)
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    assert parse_intent_fallback("stop listening", ["Ramesh"], {"reason": "READBACK_CONFIRM"}).action == "end_session"
+    assert parse_intent_fallback("bye", ["Ramesh"], None).action == "end_session"
+    assert parse_intent_fallback("done", ["Ramesh"], None).action == "end_session"
+    # "done" during an active draft should NOT abruptly kill the session as end_session.
+    assert parse_intent_fallback("done", ["Ramesh"], {"reason": "READBACK_CONFIRM"}).action != "end_session"
