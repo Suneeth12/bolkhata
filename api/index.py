@@ -13,7 +13,6 @@ from dotenv import load_dotenv
 from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
-from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field
 
 from core.ledger import Ledger
@@ -372,7 +371,7 @@ async def resolve_draft(req: DraftResolveRequest) -> dict:
         mode="ui_action",
         raw_transcript=f"[{req.decision.upper()}]",
         language="en-IN",
-        keyterms_count=len(ledger.list_customer_names()),
+        keyterms_count=0,
         intent={"decision": req.decision, "chosen_customer_id": req.chosen_customer_id},
         guardrail_state=res["guardrail_state"],
         tts_ms=tts_ms,
@@ -396,7 +395,7 @@ def undo(req: UndoRequest | None = None) -> dict:
         mode="ui_action",
         raw_transcript="[UNDO_LAST]",
         language="en-IN",
-        keyterms_count=len(ledger.list_customer_names()),
+        keyterms_count=0,
         intent={"action": "undo"},
         guardrail_state="REVERSED" if res["reversed"] else "NO_ENTRY",
     )
@@ -431,5 +430,3 @@ if PUBLIC_DIR.exists():
     @app.get("/")
     def index_page() -> FileResponse:
         return FileResponse(PUBLIC_DIR / "index.html")
-
-    app.mount("/static", StaticFiles(directory=str(PUBLIC_DIR)), name="static")

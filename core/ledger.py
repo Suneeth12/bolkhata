@@ -208,18 +208,29 @@ class Ledger:
         scored.sort(key=lambda item: item[0], reverse=True)
         return [c for _, c in scored]
 
-    def get_pending_draft(self, session_id: str) -> dict[str, Any] | None:
-        rows = self.db.query("SELECT * FROM pending_drafts WHERE session_id = ?", (session_id,))
-        if not rows:
-            return None
-        row = rows[0]
+    def _format_draft_row(
+        self, row: dict[str, Any], customers_by_id: dict[int, dict[str, Any]] | None = None
+    ) -> dict[str, Any]:
         candidate_ids = json.loads(row.get("candidate_ids_json") or "[]")
         candidates = []
         for cid in candidate_ids:
-            cust = self.get_customer_by_id(int(cid))
-            if cust:
-                bal = self.get_customer_balance_paise(cust["id"])
-                candidates.append({**cust, "balance_paise": bal, "balance_display": format_rupees(bal)})
+            cid_int = int(cid)
+            if customers_by_id is not None and cid_int in customers_by_id:
+                c = customers_by_id[cid_int]
+                candidates.append(
+                    {
+                        "id": c["id"],
+                        "name": c["name"],
+                        "phone": c.get("phone", ""),
+                        "balance_paise": c["balance_paise"],
+                        "balance_display": c["balance_display"],
+                    }
+                )
+            else:
+                cust = self.get_customer_by_id(cid_int)
+                if cust:
+                    bal = self.get_customer_balance_paise(cust["id"])
+                    candidates.append({**cust, "balance_paise": bal, "balance_display": format_rupees(bal)})
         return {
             "session_id": row["session_id"],
             "customer_id": row["customer_id"],
@@ -233,6 +244,10 @@ class Ledger:
             "reason": row["reason"],
             "created_at": row["created_at"],
         }
+
+    def get_pending_draft(self, session_id: str) -> dict[str, Any] | None:
+        rows = self.db.query("SELECT * FROM pending_drafts WHERE session_id = ?", (session_id,))
+        return self._format_draft_row(rows[0]) if rows else None
 
     def propose_entry(
         self,
@@ -551,28 +566,52 @@ class Ledger:
         return int(rows[0]["cnt"]) if rows else 0
 
     def get_snapshot(self, session_id: str = "default") -> dict[str, Any]:
-        # Single aggregate query eliminates N+1 round-trips over cloud Turso HTTP.
-        customers_raw = self.db.query(
-            """
-            SELECT c.id, c.name, c.phone,
-                   COALESCE(SUM(CASE WHEN e.status='COMMITTED' AND e.kind='udhaar' THEN e.amount_paise
-                                     WHEN e.status='COMMITTED' AND e.kind='jama' THEN -e.amount_paise
-                                     ELSE 0 END), 0) AS balance_paise
-            FROM customers c
-            LEFT JOIN entries e ON e.customer_id = c.id
-            GROUP BY c.id, c.name, c.phone
-            ORDER BY c.name ASC
-            """
+        today_prefix = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        # Batch all 5 snapshot reads into one Turso HTTP pipeline request.
+        customers_raw, recent_rows, stats_rows, trace_rows, draft_rows = self.db.query_batch(
+            [
+                (
+                    """
+                    SELECT c.id, c.name, c.phone,
+                           COALESCE(SUM(CASE WHEN e.status='COMMITTED' AND e.kind='udhaar' THEN e.amount_paise
+                                             WHEN e.status='COMMITTED' AND e.kind='jama' THEN -e.amount_paise
+                                             ELSE 0 END), 0) AS balance_paise
+                    FROM customers c
+                    LEFT JOIN entries e ON e.customer_id = c.id
+                    GROUP BY c.id, c.name, c.phone
+                    ORDER BY c.name ASC
+                    """,
+                    (),
+                ),
+                (
+                    """
+                    SELECT e.id, e.customer_id, c.name AS customer_name, e.kind, e.amount_paise, e.note, e.status, e.created_at
+                    FROM entries e
+                    JOIN customers c ON c.id = e.customer_id
+                    ORDER BY e.id DESC
+                    LIMIT 25
+                    """,
+                    (),
+                ),
+                (
+                    """
+                    SELECT
+                        (SELECT COALESCE(SUM(amount_paise), 0) FROM entries WHERE kind='jama' AND status='COMMITTED' AND created_at LIKE ?) AS collected_today,
+                        (SELECT COUNT(*) FROM traces WHERE guardrail_state LIKE 'BLOCKED_%') AS blocked_count
+                    """,
+                    (f"{today_prefix}%",),
+                ),
+                (
+                    "SELECT id, session_id, mode, redacted_transcript, language, keyterms_count, intent_json, guardrail_state, stt_ms, llm_ms, tts_ms, error, created_at FROM traces ORDER BY id DESC LIMIT 20",
+                    (),
+                ),
+                (
+                    "SELECT * FROM pending_drafts WHERE session_id = ?",
+                    (session_id,),
+                ),
+            ]
         )
-        recent_rows = self.db.query(
-            """
-            SELECT e.id, e.customer_id, c.name AS customer_name, e.kind, e.amount_paise, e.note, e.status, e.created_at
-            FROM entries e
-            JOIN customers c ON c.id = e.customer_id
-            ORDER BY e.id DESC
-            LIMIT 25
-            """
-        )
+
         last_by_customer: dict[int, dict[str, Any]] = {}
         recent_entries = []
         for lr in recent_rows:
@@ -592,38 +631,27 @@ class Ledger:
                 last_by_customer[lr["customer_id"]] = entry_view
 
         customers = []
+        customers_by_id: dict[int, dict[str, Any]] = {}
         total_receivable_paise = 0
         for c in customers_raw:
             bal = int(c["balance_paise"])
             if bal > 0:
                 total_receivable_paise += bal
-            customers.append(
-                {
-                    "id": c["id"],
-                    "name": c["name"],
-                    "phone_masked": (c["phone"][-4:].rjust(len(c["phone"]), "*") if c["phone"] else ""),
-                    "balance_paise": bal,
-                    "balance_display": format_rupees(bal),
-                    "last_entry": last_by_customer.get(c["id"]),
-                    "whatsapp_url": build_whatsapp_link(c["name"], c["phone"] or "", bal),
-                }
-            )
+            item = {
+                "id": c["id"],
+                "name": c["name"],
+                "phone_masked": (c["phone"][-4:].rjust(len(c["phone"]), "*") if c["phone"] else ""),
+                "balance_paise": bal,
+                "balance_display": format_rupees(bal),
+                "last_entry": last_by_customer.get(c["id"]),
+                "whatsapp_url": build_whatsapp_link(c["name"], c["phone"] or "", bal),
+            }
+            customers.append(item)
+            customers_by_id[int(c["id"])] = {**item, "phone": c["phone"] or ""}
 
-        today_prefix = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-        stats_rows = self.db.query(
-            """
-            SELECT
-                (SELECT COALESCE(SUM(amount_paise), 0) FROM entries WHERE kind='jama' AND status='COMMITTED' AND created_at LIKE ?) AS collected_today,
-                (SELECT COUNT(*) FROM traces WHERE guardrail_state LIKE 'BLOCKED_%') AS blocked_count
-            """,
-            (f"{today_prefix}%",),
-        )
         collected_today_paise = int(stats_rows[0]["collected_today"]) if stats_rows else 0
         blocked_count = int(stats_rows[0]["blocked_count"]) if stats_rows else 0
 
-        trace_rows = self.db.query(
-            "SELECT id, session_id, mode, redacted_transcript, language, keyterms_count, intent_json, guardrail_state, stt_ms, llm_ms, tts_ms, error, created_at FROM traces ORDER BY id DESC LIMIT 20"
-        )
         traces = [
             {
                 **{k: tr[k] for k in tr if k != "intent_json"},
@@ -631,6 +659,7 @@ class Ledger:
             }
             for tr in trace_rows
         ]
+        pending_draft = self._format_draft_row(draft_rows[0], customers_by_id) if draft_rows else None
 
         return {
             "db_backend": self.backend_name,
@@ -644,7 +673,7 @@ class Ledger:
             },
             "customers": customers,
             "recent_entries": recent_entries,
-            "pending_draft": self.get_pending_draft(session_id),
+            "pending_draft": pending_draft,
             "traces": traces,
         }
 

@@ -6,12 +6,24 @@ import logging
 import os
 import re
 import time
+import weakref
 from typing import Any, Literal
 
 import httpx
 from pydantic import BaseModel, ConfigDict
 
 logger = logging.getLogger("bolkhata.voice")
+_HTTP_CLIENTS: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, httpx.AsyncClient] = weakref.WeakKeyDictionary()
+
+
+def _get_async_client() -> httpx.AsyncClient:
+    # Reuse TLS connections per event loop across STT -> Chat -> TTS without leaking across test loops.
+    loop = asyncio.get_running_loop()
+    client = _HTTP_CLIENTS.get(loop)
+    if client is None or client.is_closed:
+        client = httpx.AsyncClient(timeout=30.0)
+        _HTTP_CLIENTS[loop] = client
+    return client
 
 SARVAM_BASE = os.getenv("SARVAM_BASE_URL", "https://api.sarvam.ai").rstrip("/")
 SARVAM_STT_MODEL = os.getenv("SARVAM_STT_MODEL", "saaras:v4")
@@ -104,8 +116,7 @@ async def transcribe_audio(
         if include_keyterms and clean_terms:
             data["keyterms"] = json.dumps(clean_terms, ensure_ascii=False)
         files = {"file": (filename, audio_bytes, mime)}
-        async with httpx.AsyncClient(timeout=30.0) as client:
-            return await client.post(f"{SARVAM_BASE}/speech-to-text", headers=headers, data=data, files=files)
+        return await _get_async_client().post(f"{SARVAM_BASE}/speech-to-text", headers=headers, data=data, files=files)
 
     resp = await _send(include_keyterms=bool(clean_terms))
     if resp.status_code == 400 and clean_terms:
@@ -137,25 +148,27 @@ async def synthesize_speech(text: str, language_code: str = "en-IN") -> tuple[st
         "enable_preprocessing": True,
     }
     try:
-        async with httpx.AsyncClient(timeout=20.0) as client:
+        client = _get_async_client()
+        resp = await client.post(
+            f"{SARVAM_BASE}/text-to-speech",
+            headers={**_sarvam_headers(), "Content-Type": "application/json"},
+            json=body,
+            timeout=20.0,
+        )
+        if resp.status_code == 402:
+            return None, int((time.perf_counter() - t0) * 1000)
+        if resp.status_code == 400:
+            # Retry cleanly with target_language_code only for older REST schema compatibility.
+            body.pop("language_code", None)
             resp = await client.post(
                 f"{SARVAM_BASE}/text-to-speech",
                 headers={**_sarvam_headers(), "Content-Type": "application/json"},
                 json=body,
+                timeout=20.0,
             )
-            if resp.status_code == 402:
-                return None, int((time.perf_counter() - t0) * 1000)
-            if resp.status_code == 400:
-                # Retry cleanly with target_language_code only for older REST schema compatibility.
-                body.pop("language_code", None)
-                resp = await client.post(
-                    f"{SARVAM_BASE}/text-to-speech",
-                    headers={**_sarvam_headers(), "Content-Type": "application/json"},
-                    json=body,
-                )
-            resp.raise_for_status()
-            audios = resp.json().get("audios") or []
-            return (audios[0] if audios else None), int((time.perf_counter() - t0) * 1000)
+        resp.raise_for_status()
+        audios = resp.json().get("audios") or []
+        return (audios[0] if audios else None), int((time.perf_counter() - t0) * 1000)
     except (httpx.HTTPError, KeyError, ValueError) as exc:
         logger.warning("Sarvam TTS fallback triggered: %s", type(exc).__name__)
         return None, int((time.perf_counter() - t0) * 1000)
@@ -305,24 +318,24 @@ async def _call_sarvam_intent(prompt: str, text: str) -> TurnIntent | None:
     sarvam_key = os.getenv("SARVAM_API_KEY", "").strip()
     if not sarvam_key:
         return None
-    async with httpx.AsyncClient(timeout=10.0) as client:
-        resp = await client.post(
-            f"{SARVAM_BASE}/v1/chat/completions",
-            headers={**_sarvam_headers(), "Content-Type": "application/json"},
-            json={
-                "model": SARVAM_CHAT_MODEL,
-                "temperature": 0.0,
-                "messages": [
-                    {"role": "system", "content": prompt},
-                    {"role": "user", "content": text},
-                ],
-            },
-        )
-        if resp.status_code != 200:
-            raise RuntimeError(f"Sarvam chat HTTP {resp.status_code}")
-        content = (resp.json()["choices"][0]["message"]["content"] or "").strip()
-        content = re.sub(r"^```(?:json)?|```$", "", content, flags=re.MULTILINE).strip()
-        return TurnIntent.model_validate_json(content)
+    resp = await _get_async_client().post(
+        f"{SARVAM_BASE}/v1/chat/completions",
+        headers={**_sarvam_headers(), "Content-Type": "application/json"},
+        json={
+            "model": SARVAM_CHAT_MODEL,
+            "temperature": 0.0,
+            "messages": [
+                {"role": "system", "content": prompt},
+                {"role": "user", "content": text},
+            ],
+        },
+        timeout=10.0,
+    )
+    if resp.status_code != 200:
+        raise RuntimeError(f"Sarvam chat HTTP {resp.status_code}")
+    content = (resp.json()["choices"][0]["message"]["content"] or "").strip()
+    content = re.sub(r"^```(?:json)?|```$", "", content, flags=re.MULTILINE).strip()
+    return TurnIntent.model_validate_json(content)
 
 
 async def _call_gemini_intent(prompt: str, text: str, model_name: str = GEMINI_MODEL) -> TurnIntent | None:
@@ -357,7 +370,7 @@ async def parse_intent(
     language_hint: str = "auto",
     force_fallback: bool = False,
 ) -> tuple[TurnIntent, str, int]:
-    """Returns (TurnIntent, provider_used, llm_ms). Chains sarvam-105b (~320ms) -> gemini-4-hydrogen -> gemini-3.5-flash-lite -> offline."""
+    """Returns (TurnIntent, provider_used, llm_ms). Chains sarvam-105b (~320ms) -> gemini-4-helium -> gemini-4-hydrogen -> gemini-3.5-flash-lite -> offline."""
     t0 = time.perf_counter()
     if force_fallback:
         return (
@@ -429,8 +442,3 @@ def format_localized_reply(
         if guardrail_state == "CANCELLED":
             return "एंट्री कैंसल कर दी गई। खाता नहीं बदला।"
     return english_msg
-
-
-def localize_reply(english_msg: str, lang: str, guardrail_state: str) -> str:
-    """Backwards-compatible wrapper for simple string localization."""
-    return format_localized_reply(guardrail_state, lang, english_msg)

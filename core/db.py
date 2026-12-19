@@ -146,6 +146,32 @@ class Database:
             cur = conn.execute(sql, params)
             return [dict(r) for r in cur.fetchall()]
 
+    def query_batch(self, statements: list[tuple[str, tuple[Any, ...]]]) -> list[list[dict[str, Any]]]:
+        if not statements:
+            return []
+        if self.turso_enabled:
+            url = f"{self.turso_url}/v2/pipeline"
+            headers = {"Authorization": f"Bearer {self.turso_token}", "Content-Type": "application/json"}
+            reqs: list[dict[str, Any]] = [
+                {"type": "execute", "stmt": {"sql": sql, "args": [_turso_value(p) for p in params]}}
+                for sql, params in statements
+            ]
+            reqs.append({"type": "close"})
+            client = self._http or httpx.Client(timeout=15.0)
+            resp = client.post(url, headers=headers, json={"requests": reqs})
+            resp.raise_for_status()
+            out: list[list[dict[str, Any]]] = []
+            for res in resp.json().get("results", [])[: len(statements)]:
+                if res.get("type") == "error":
+                    raise RuntimeError(res.get("error", {}).get("message", "Turso query batch failed"))
+                result = res["response"]["result"]
+                cols = [c["name"] for c in result.get("cols", [])]
+                rows = [[_turso_decode(cell) for cell in r] for r in result.get("rows", [])]
+                out.append([dict(zip(cols, r)) for r in rows])
+            return out
+        with self._connect() as conn:
+            return [[dict(r) for r in conn.execute(sql, params).fetchall()] for sql, params in statements]
+
     def execute(self, sql: str, params: tuple[Any, ...] = ()) -> int | None:
         if self.turso_enabled:
             _, _, last_id = self._turso_exec(sql, params)

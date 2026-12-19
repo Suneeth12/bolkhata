@@ -49,8 +49,9 @@ pytest -v
 
 ## Architecture
 
-- `api/index.py` - FastAPI routes, 4 MB audio upload guard, daily live turn cap (`DAILY_LIVE_TURN_CAP=50`), static serving.
-- `core/ledger.py` - SQLite / Turso HTTP adapter, fuzzy matching, 2-step draft/confirm state machine, immutable undo, `wa.me` link builder, PII redaction, JSONL trace export.
+- `api/index.py` - FastAPI routes, 4 MB audio upload guard, daily live turn cap (`DAILY_LIVE_TURN_CAP=50`), security headers.
+- `core/db.py` - SQLite local adapter and batched Turso HTTP `/v2/pipeline` client.
+- `core/ledger.py` - Fuzzy matching, 2-step draft/confirm state machine, immutable undo, `wa.me` link builder, PII redaction, JSONL trace export.
 - `core/voice.py` - Sarvam `saaras:v4` STT, `bulbul:v4-flash` TTS, strict Pydantic `TurnIntent` schema, Gemini/Sarvam/offline parser chain.
 - `public/index.html` - Single-screen 4-panel counter UI with pure-JS 16kHz mono PCM WAV recorder, Silent Replay controls, conditional confirmation banner, live ledger, and trace panel.
 - `tests/test_bolkhata.py` - Unit and API tests covering every guardrail and PII rule.
@@ -61,4 +62,4 @@ pytest -v
 - **What broke and what I did about it:** [RECORD AFTER REAL PERSON TEST - do not invent failures]
 - **What the other person said or did when they tried it:** [RECORD AFTER REAL PERSON TEST]
 - **What I would build next in one week:** Per-shop auth + Postgres row-level security, offline browser queue for flaky shop Wi-Fi, item-level price catalog, and proper streaming barge-in after testing noisy counters.
-- **Tools and AI systems used:** Sarvam `saaras:v4` + `bulbul:v4-flash`, Gemini Flash (`google-genai`), FastAPI, SQLite, vanilla HTML/JS. AI coding assistance used for scaffolding and debugging; all guardrail tests and code paths verified locally.
+- **Tools and AI systems used:** Sarvam `saaras:v4` + `bulbul:v4-flash` + `sarvam-105b-conversations`, Gemini 4 (`gemini-4-helium` / `gemini-4-hydrogen`, `google-genai`), FastAPI, SQLite / Turso, vanilla HTML/JS, Vercel. AI coding assistance used for scaffolding and debugging; all guardrail tests and code paths verified locally and on live HTTPS.

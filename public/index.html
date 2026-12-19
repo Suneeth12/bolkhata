@@ -3,26 +3,27 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>BolKhata — Voice Credit Ledger</title>
+  <meta name="theme-color" content="#fbf8f1" />
+  <title>BolKhata</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230f766e'/%3E%3Cpath d='M16 7a3.5 3.5 0 0 1 3.5 3.5v5a3.5 3.5 0 1 1-7 0v-5A3.5 3.5 0 0 1 16 7zm-6 8.5a6 6 0 0 0 12 0M16 21.5V25m-3.5 0h7' stroke='white' stroke-width='2' stroke-linecap='round' fill='none'/%3E%3C/svg%3E" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
   <style>
     :root {
-      --bg: #fafaf8;
+      --bg: #fbf8f1;
       --surface: #ffffff;
-      --line: #e2e5e9;
-      --ink: #111827;
-      --muted: #52606d;
+      --line: #e7e2d8;
+      --ink: #171717;
+      --muted: #57534e;
       --teal: #0f766e;
       --teal-soft: #eef8f6;
-      --red: #b91c1c;
+      --red: #991b1b;
       --red-soft: #fef2f2;
       --amber: #b45309;
       --amber-soft: #fffbeb;
       --amber-line: #f59e0b;
-      --radius: 12px;
+      --radius: 10px;
       --font: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
       --mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
     }
@@ -39,8 +40,10 @@
       line-height: 1.5;
       -webkit-font-smoothing: antialiased;
     }
-    a { text-underline-offset: 3px; }
-    button:focus-visible, input:focus-visible, select:focus-visible, a:focus-visible {
+    h1, h2 { text-wrap: balance; }
+    a { text-underline-offset: 3px; touch-action: manipulation; }
+    button, input, label { touch-action: manipulation; }
+    button:focus-visible, input:focus-visible, a:focus-visible {
       outline: 2px solid var(--teal);
       outline-offset: 2px;
     }
@@ -68,7 +71,7 @@
     .brand {
       display: flex;
       align-items: baseline;
-      gap: 12px;
+      gap: 8px;
       flex-wrap: wrap;
     }
     .brand h1 {
@@ -77,31 +80,22 @@
       font-weight: 600;
       letter-spacing: -0.02em;
     }
-    .badge {
-      font-size: 12px;
-      font-weight: 500;
-      padding: 4px 10px;
-      border-radius: 6px;
-      border: 1px solid var(--line);
-      background: var(--surface);
+    .shop-name {
+      font-size: 13px;
       color: var(--muted);
-    }
-    .badge.live {
-      color: var(--teal);
-      border-color: #99f6e4;
-      background: var(--teal-soft);
+      font-weight: 500;
     }
 
     .top-controls {
       display: flex;
-      align-items: center;
-      gap: 12px;
+      align-items: baseline;
+      gap: 20px;
       flex-wrap: wrap;
     }
     .metrics {
       display: flex;
-      gap: 16px;
-      align-items: center;
+      gap: 20px;
+      align-items: baseline;
       font-size: 13px;
     }
     .metric span {
@@ -110,15 +104,20 @@
       color: var(--muted);
     }
     .metric strong {
-      font-size: 15px;
+      font-size: 14px;
       font-weight: 600;
       font-variant-numeric: tabular-nums;
+    }
+    .metric.hero strong {
+      font-size: 22px;
+      line-height: 1.1;
+      letter-spacing: -0.02em;
     }
     .metric strong.red { color: var(--red); }
     .metric strong.teal { color: var(--teal); }
     .metric strong.amber { color: var(--amber); }
 
-    select, input[type="text"], input[type="number"] {
+    input[type="text"], input[type="tel"], input[type="number"] {
       font-family: inherit;
       font-size: 13px;
       padding: 6px 10px;
@@ -127,8 +126,8 @@
       background: var(--surface);
       color: var(--ink);
     }
-    select:focus, input:focus {
-      outline: 2px solid #cbd5e1;
+    input:focus-visible {
+      outline: 2px solid var(--teal);
       outline-offset: 1px;
     }
 
@@ -138,6 +137,7 @@
       gap: 16px;
       align-items: start;
     }
+    .grid > *, .stack > * { min-width: 0; }
 
     .stack {
       display: flex;
@@ -417,28 +417,25 @@
     @media (max-width: 920px) {
       .grid { grid-template-columns: 1fr; }
     }
+    @media (prefers-reduced-motion: reduce) {
+      button { transition: none; }
+      button:active:not(:disabled) { transform: none; }
+    }
   </style>
 </head>
 <body>
   <div class="shell">
     <header class="topbar">
       <div class="brand">
-        <h1>BolKhata</h1>
-        <span id="modeBadge" class="badge">Loading</span>
-        <span id="dbBadge" class="badge">SQLite</span>
+        <h1 translate="no">BolKhata</h1>
+        <span id="shopName" class="shop-name">Sri Lakshmi Kirana</span>
       </div>
       <div class="top-controls">
         <div class="metrics">
-          <div class="metric"><span>Receivable</span><strong id="mReceivable" class="red">₹0</strong></div>
+          <div class="metric hero"><span>Receivable</span><strong id="mReceivable" class="red">₹0</strong></div>
           <div class="metric"><span>Collected today</span><strong id="mCollected" class="teal">₹0</strong></div>
           <div class="metric"><span>Blocked writes</span><strong id="mBlocked" class="amber">0</strong></div>
         </div>
-        <select id="langSelect" aria-label="Language">
-          <option value="auto">Auto (TE / HI / EN)</option>
-          <option value="te-IN">Telugu + English</option>
-          <option value="hi-IN">Hindi + English</option>
-          <option value="en-IN">English</option>
-        </select>
       </div>
     </header>
 
@@ -449,27 +446,27 @@
             <h2>Voice Counter</h2>
             <label class="toggle">
               <input type="checkbox" id="silentToggle" />
-              Mute speaker (for screen-share calls)
+              Mute audio
             </label>
           </div>
 
           <div class="voice-row">
             <button id="micBtn" class="primary" type="button">
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" x2="12" y1="19" y2="22"/></svg>
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" x2="12" y1="19" y2="22"/></svg>
               <span id="micBtnLabel">Tap to speak</span>
             </button>
-            <span id="micStatus" class="muted" aria-live="polite">Records 16kHz mono WAV and speaks reply. Replay buttons stay silent.</span>
+            <span id="micStatus" class="muted" aria-live="polite">Speak in Telugu, Hindi, or English.</span>
           </div>
           <audio id="replyAudio" controls style="display:none; width:100%; margin-bottom:12px;"></audio>
 
           <div class="replays">
-            <button class="sm" type="button" data-replay="Ramesh took 2 kg sugar, put 240 on credit">1. Ambiguous: Ramesh ₹240</button>
-            <button class="sm" type="button" data-replay="Lakshmi Narayana took oil tin for 2400">2. Read-back: Lakshmi ₹2,400</button>
-            <button class="sm" type="button" data-replay="Sunita Devi paid 500 cash">3. Payment: Sunita ₹500</button>
+            <button class="sm" type="button" data-replay="Ramesh took 2 kg sugar, put 240 on credit">Ramesh · ₹240 sugar</button>
+            <button class="sm" type="button" data-replay="Lakshmi Narayana took oil tin for 2400">Lakshmi · ₹2,400 oil</button>
+            <button class="sm" type="button" data-replay="Sunita Devi paid 500 cash">Sunita · ₹500 paid</button>
           </div>
 
           <form id="textForm" class="text-form">
-            <input type="text" id="textInput" placeholder="Or type a turn: Ramesh 9876543210 took 100" />
+            <input type="text" id="textInput" name="utterance" autocomplete="off" aria-label="Type a ledger entry" placeholder="Type an entry, e.g. Ramesh took 240 for sugar…" />
             <button type="submit">Send</button>
           </form>
 
@@ -485,10 +482,9 @@
         <div class="panel">
           <div class="panel-head">
             <h2>Conversation</h2>
-            <span class="muted" id="turnHint">No ledger row changes without confirmation</span>
           </div>
           <div id="transcriptBox" class="transcript">
-            <div class="muted">Tap a replay button, speak, or type a turn to start.</div>
+            <div class="muted">No turns yet.</div>
           </div>
         </div>
       </section>
@@ -498,8 +494,8 @@
           <div class="panel-head">
             <div style="display:flex; gap:8px; align-items:center;">
               <h2 id="khataTitle">Khata Balances</h2>
-              <button id="tabBalances" class="sm primary" type="button">Balances</button>
-              <button id="tabHistory" class="sm" type="button">History</button>
+              <button id="tabBalances" class="sm primary" type="button" aria-pressed="true">Balances</button>
+              <button id="tabHistory" class="sm" type="button" aria-pressed="false">History</button>
             </div>
             <div style="display:flex; gap:8px;">
               <button id="undoBtn" class="sm" type="button">Undo last</button>
@@ -508,7 +504,7 @@
           </div>
 
           <div id="balancesView">
-            <input type="text" id="custFilter" placeholder="Filter customers..." style="width:100%; margin-bottom:10px;" />
+            <input type="text" id="custFilter" name="customer_filter" autocomplete="off" aria-label="Filter customers" placeholder="Filter customers…" style="width:100%; margin-bottom:12px;" />
             <table>
               <thead>
                 <tr>
@@ -522,8 +518,8 @@
             </table>
 
             <form id="addCustForm" class="add-row">
-              <input type="text" name="name" placeholder="Add customer name" required />
-              <input type="text" name="phone" placeholder="10-digit phone (optional)" />
+              <input type="text" name="name" autocomplete="off" aria-label="Customer name" placeholder="Add customer name…" required />
+              <input type="tel" inputmode="numeric" name="phone" autocomplete="off" aria-label="Phone number" placeholder="10-digit phone (optional)" />
               <button class="sm" type="submit">Add customer</button>
             </form>
           </div>
@@ -545,11 +541,11 @@
 
         <div class="panel">
           <div class="panel-head">
-            <h2>Trace &amp; Guardrail Log</h2>
+            <h2>Guardrail Log</h2>
             <a href="/api/traces.jsonl" class="muted" style="text-decoration:underline;">Download JSONL</a>
           </div>
           <div id="traceBox" class="trace-list">
-            <div class="muted">Traces log latency, keyterms count, guardrail state, and PII-redacted text.</div>
+            <div class="muted">No traces yet.</div>
           </div>
         </div>
       </section>
@@ -564,12 +560,10 @@
     })());
 
     const els = {
-      modeBadge: document.getElementById("modeBadge"),
-      dbBadge: document.getElementById("dbBadge"),
+      shopName: document.getElementById("shopName"),
       mReceivable: document.getElementById("mReceivable"),
       mCollected: document.getElementById("mCollected"),
       mBlocked: document.getElementById("mBlocked"),
-      langSelect: document.getElementById("langSelect"),
       silentToggle: document.getElementById("silentToggle"),
       micBtn: document.getElementById("micBtn"),
       micStatus: document.getElementById("micStatus"),
@@ -702,7 +696,6 @@
     function renderState(state) {
       if (!state) return;
       latestState = state;
-      els.dbBadge.textContent = state.db_backend === "turso" ? "Turso HTTP DB" : "SQLite";
       els.mReceivable.textContent = state.summary.total_receivable_display;
       els.mCollected.textContent = state.summary.collected_today_display;
       els.mBlocked.textContent = String(state.summary.blocked_writes);
@@ -761,7 +754,7 @@
           </div>`;
         }).join("");
       } else {
-        els.traceBox.innerHTML = '<div class="muted">Traces log latency, keyterms count, guardrail state, and PII-redacted text.</div>';
+        els.traceBox.innerHTML = '<div class="muted">No traces yet.</div>';
       }
     }
 
@@ -769,11 +762,10 @@
       const res = await fetch("/api/health");
       const data = await res.json();
       if (data.shop_name) {
-        document.querySelector(".brand h1").textContent = `BolKhata · ${data.shop_name}`;
+        els.shopName.textContent = data.shop_name;
       }
-      els.modeBadge.textContent = data.mode_label;
-      if (data.sarvam_configured) {
-        els.modeBadge.className = "badge live";
+      if (!data.sarvam_configured) {
+        showNotice("Voice API key not configured. Use quick entries or type below.");
       }
     }
 
@@ -794,7 +786,7 @@
             text,
             mode,
             session_id: sessionId,
-            language_hint: els.langSelect.value,
+            language_hint: "auto",
             silent: mode === "replay" ? true : els.silentToggle.checked,
           }),
         });
@@ -891,7 +883,7 @@
         if (recTimer) { clearInterval(recTimer); recTimer = null; }
         els.micBtn.className = "primary";
         btnLabel.textContent = "Tap to speak";
-        els.micStatus.textContent = "Transcribing & checking guardrails...";
+        els.micStatus.textContent = "Checking…";
         setBusy(true);
         try {
           if (scriptNode) scriptNode.disconnect();
@@ -902,7 +894,7 @@
           const wavBlob = encodeWav16k(pcmChunks, rate);
           const fd = new FormData();
           fd.append("audio", wavBlob, "turn.wav");
-          fd.append("language_hint", els.langSelect.value);
+          fd.append("language_hint", "auto");
           fd.append("session_id", sessionId);
           fd.append("silent", String(els.silentToggle.checked));
 
@@ -910,7 +902,7 @@
           const data = await res.json();
           if (!res.ok) {
             showNotice(esc(data.detail || "Audio turn failed"), true);
-            els.micStatus.textContent = "Ready.";
+            els.micStatus.textContent = "Speak in Telugu, Hindi, or English.";
             await loadState();
             return;
           }
@@ -921,7 +913,7 @@
           els.micStatus.textContent = `Done (STT ${data.trace.stt_ms}ms, LLM ${data.trace.llm_ms}ms, TTS ${data.trace.tts_ms}ms).`;
         } catch (err) {
           showNotice("Upload failed: " + esc(err.message), true);
-          els.micStatus.textContent = "Ready.";
+          els.micStatus.textContent = "Speak in Telugu, Hindi, or English.";
         } finally {
           setBusy(false);
         }
@@ -951,9 +943,9 @@
           const s = String(recSeconds % 60).padStart(2, "0");
           btnLabel.textContent = `Stop & send (${m}:${s})`;
         }, 1000);
-        els.micStatus.textContent = "Listening... speak clearly, then tap Stop & send.";
+        els.micStatus.textContent = "Listening… tap Stop & send when done.";
       } catch (err) {
-        showNotice("Mic unavailable (requires HTTPS or localhost). Use Replay buttons below. " + esc(err.message), true);
+        showNotice("Microphone blocked or unavailable. Use quick entries or type below. " + esc(err.message), true);
       }
     }
 
@@ -972,7 +964,7 @@
       const prev = els.undoBtn.textContent;
       try {
         els.undoBtn.disabled = true;
-        els.undoBtn.textContent = "Undoing...";
+        els.undoBtn.textContent = "Undoing…";
         const res = await fetch("/api/undo", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -992,24 +984,28 @@
       els.balancesView.style.display = "block";
       els.historyView.style.display = "none";
       els.tabBalances.className = "sm primary";
+      els.tabBalances.setAttribute("aria-pressed", "true");
       els.tabHistory.className = "sm";
+      els.tabHistory.setAttribute("aria-pressed", "false");
     };
     els.tabHistory.onclick = () => {
       els.balancesView.style.display = "none";
       els.historyView.style.display = "block";
       els.tabHistory.className = "sm primary";
+      els.tabHistory.setAttribute("aria-pressed", "true");
       els.tabBalances.className = "sm";
+      els.tabBalances.setAttribute("aria-pressed", "false");
     };
     els.custFilter.oninput = () => renderState(latestState);
     els.resetBtn.onclick = async () => {
       const prev = els.resetBtn.textContent;
       try {
         els.resetBtn.disabled = true;
-        els.resetBtn.textContent = "Resetting...";
+        els.resetBtn.textContent = "Resetting…";
         const res = await fetch("/api/reset", { method: "POST" });
         const data = await res.json();
         messages.length = 0;
-        els.transcriptBox.innerHTML = '<div class="muted">Demo reset. Ready for a new turn.</div>';
+        els.transcriptBox.innerHTML = '<div class="muted">No turns yet.</div>';
         els.statusNotice.style.display = "none";
         renderState(data.state);
       } catch (err) {
