@@ -153,6 +153,7 @@
     }
     .panel-head {
       display: flex;
+      flex-wrap: wrap;
       align-items: center;
       justify-content: space-between;
       gap: 8px;
@@ -215,9 +216,11 @@
       border-color: #fecaca;
       background: var(--red-soft);
     }
-    button.sm {
+    button.sm, button.primary.sm {
+      min-height: 32px;
       padding: 5px 10px;
       font-size: 12px;
+      white-space: nowrap;
     }
 
     .toggle {
@@ -966,14 +969,24 @@
       sendTextTurn(val, "text");
     };
     els.undoBtn.onclick = async () => {
-      const res = await fetch("/api/undo", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ session_id: sessionId }),
-      });
-      const data = await res.json();
-      showNotice(esc(data.message));
-      renderState(data.state);
+      const prev = els.undoBtn.textContent;
+      try {
+        els.undoBtn.disabled = true;
+        els.undoBtn.textContent = "Undoing...";
+        const res = await fetch("/api/undo", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ session_id: sessionId }),
+        });
+        const data = await res.json();
+        showNotice(esc(data.message || "Nothing to undo."));
+        renderState(data.state);
+      } catch (err) {
+        showNotice("Undo failed: " + esc(err.message), true);
+      } finally {
+        els.undoBtn.textContent = prev;
+        els.undoBtn.disabled = false;
+      }
     };
     els.tabBalances.onclick = () => {
       els.balancesView.style.display = "block";
@@ -989,8 +1002,10 @@
     };
     els.custFilter.oninput = () => renderState(latestState);
     els.resetBtn.onclick = async () => {
+      const prev = els.resetBtn.textContent;
       try {
         els.resetBtn.disabled = true;
+        els.resetBtn.textContent = "Resetting...";
         const res = await fetch("/api/reset", { method: "POST" });
         const data = await res.json();
         messages.length = 0;
@@ -1000,6 +1015,7 @@
       } catch (err) {
         showNotice("Reset failed: " + esc(err.message), true);
       } finally {
+        els.resetBtn.textContent = prev;
         els.resetBtn.disabled = false;
       }
     };

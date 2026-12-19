@@ -90,31 +90,42 @@ class Ledger:
         return self.db.backend_name
 
     def init_schema(self) -> None:
-        for stmt in SCHEMA_STATEMENTS:
-            self.db.execute(stmt)
+        self.db.execute_batch([(stmt, ()) for stmt in SCHEMA_STATEMENTS])
+
+    def _seed_statements(self, now: str) -> list[tuple[str, tuple[Any, ...]]]:
+        stmts: list[tuple[str, tuple[Any, ...]]] = []
+        for name, phone, opening_rupees, note in SEED_CUSTOMERS:
+            stmts.append(
+                (
+                    "INSERT INTO customers (name, phone, created_at) VALUES (?, ?, ?)",
+                    (name, phone, now),
+                )
+            )
+            if opening_rupees > 0:
+                stmts.append(
+                    (
+                        "INSERT INTO entries (customer_id, kind, amount_paise, note, status, created_at) "
+                        "SELECT id, 'udhaar', ?, ?, 'COMMITTED', ? FROM customers WHERE name = ?",
+                        (int(opening_rupees * 100), note, now, name),
+                    )
+                )
+        return stmts
 
     def seed_if_empty(self) -> None:
         rows = self.db.query("SELECT COUNT(*) AS cnt FROM customers")
         if rows and rows[0]["cnt"] > 0:
             return
-        now = utc_now_iso()
-        for name, phone, opening_rupees, note in SEED_CUSTOMERS:
-            cid = self.db.execute(
-                "INSERT INTO customers (name, phone, created_at) VALUES (?, ?, ?)",
-                (name, phone, now),
-            )
-            if cid and opening_rupees > 0:
-                self.db.execute(
-                    "INSERT INTO entries (customer_id, kind, amount_paise, note, status, created_at) VALUES (?, 'udhaar', ?, ?, 'COMMITTED', ?)",
-                    (cid, int(opening_rupees * 100), note, now),
-                )
+        self.db.execute_batch(self._seed_statements(utc_now_iso()))
 
     def reset_demo(self) -> None:
-        self.db.execute("DELETE FROM pending_drafts")
-        self.db.execute("DELETE FROM entries")
-        self.db.execute("DELETE FROM customers")
-        self.db.execute("DELETE FROM traces")
-        self.seed_if_empty()
+        stmts: list[tuple[str, tuple[Any, ...]]] = [
+            ("DELETE FROM pending_drafts", ()),
+            ("DELETE FROM entries", ()),
+            ("DELETE FROM customers", ()),
+            ("DELETE FROM traces", ()),
+            *self._seed_statements(utc_now_iso()),
+        ]
+        self.db.execute_batch(stmts)
 
     def list_customer_names(self) -> list[str]:
         rows = self.db.query("SELECT name FROM customers ORDER BY name ASC")

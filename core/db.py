@@ -154,3 +154,26 @@ class Database:
             cur = conn.execute(sql, params)
             conn.commit()
             return int(cur.lastrowid) if cur.lastrowid else None
+
+    def execute_batch(self, statements: list[tuple[str, tuple[Any, ...]]]) -> None:
+        if not statements:
+            return
+        if self.turso_enabled:
+            url = f"{self.turso_url}/v2/pipeline"
+            headers = {"Authorization": f"Bearer {self.turso_token}", "Content-Type": "application/json"}
+            reqs: list[dict[str, Any]] = [
+                {"type": "execute", "stmt": {"sql": sql, "args": [_turso_value(p) for p in params]}}
+                for sql, params in statements
+            ]
+            reqs.append({"type": "close"})
+            client = self._http or httpx.Client(timeout=15.0)
+            resp = client.post(url, headers=headers, json={"requests": reqs})
+            resp.raise_for_status()
+            for res in resp.json().get("results", []):
+                if res.get("type") == "error":
+                    raise RuntimeError(res.get("error", {}).get("message", "Turso batch failed"))
+            return
+        with self._connect() as conn:
+            for sql, params in statements:
+                conn.execute(sql, params)
+            conn.commit()
