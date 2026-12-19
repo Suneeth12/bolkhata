@@ -286,13 +286,15 @@ async def parse_intent(
             from google import genai
             from google.genai import types
 
-            client = genai.Client(api_key=gemini_key)
+            schema = TurnIntent.model_json_schema()
+            schema.pop("additionalProperties", None)
+            client = genai.Client(api_key=gemini_key, http_options={"api_version": "v1beta"})
             resp = client.models.generate_content(
                 model="gemini-flash-latest",
                 contents=f"{prompt}\n\nUser utterance: {text}",
                 config=types.GenerateContentConfig(
                     response_mime_type="application/json",
-                    response_schema=TurnIntent,
+                    response_schema=schema,
                     temperature=0.0,
                 ),
             )
