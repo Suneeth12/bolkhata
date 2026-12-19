@@ -59,6 +59,7 @@ class TurnIntent(BaseModel):
         "cancel",
         "disambiguate",
         "update_amount",
+        "update_customer",
         "undo",
         "clarify",
     ]
@@ -240,23 +241,42 @@ def parse_intent_fallback(
     if pending_draft:
         if any(w in low for w in ("confirm", "yes", "ok", "okay", "save", "haan", "avunu", "sare", "correct")):
             return TurnIntent(action="confirm", reply_language=lang)
-        if any(w in low for w in ("make it", "change to", "not ", "actually")):
+        m_rename = re.search(
+            r"(?:change\s+(?:the\s+)?name\s+to|change\s+to|put\s+it\s+(?:on|for)|for|make\s+it|not\s+\w+,?\s*(?:use|put)?)\s+([A-Za-z][A-Za-z.\s]{1,30})$",
+            text.strip(),
+            re.IGNORECASE,
+        )
+        if any(w in low for w in ("make it", "change to", "change name", "not ", "actually")):
             new_amt = _extract_amount(text)
             if new_amt is not None:
                 return TurnIntent(action="update_amount", amount_rupees=new_amt, reply_language=lang)
+            if m_rename:
+                new_name = m_rename.group(1).strip(" .,").title()
+                if new_name.lower() not in ("yes", "no", "ok", "cancel", "confirm"):
+                    return TurnIntent(action="update_customer", customer_name=new_name, reply_language=lang)
         if any(w in low for w in ("cancel", "no", "stop", "nahi", "vaddu", "drop", "wrong")):
             new_amt = _extract_amount(text)
             if new_amt is not None:
                 return TurnIntent(action="update_amount", amount_rupees=new_amt, reply_language=lang)
+            if m_rename:
+                new_name = m_rename.group(1).strip(" .,").title()
+                if new_name.lower() not in ("yes", "no", "ok", "cancel", "confirm"):
+                    return TurnIntent(action="update_customer", customer_name=new_name, reply_language=lang)
             return TurnIntent(action="cancel", reply_language=lang)
         if pending_draft.get("reason") == "AMBIGUOUS_CUSTOMER":
-            for cand in pending_draft.get("candidates", []):
+            cands = pending_draft.get("candidates", [])
+            # Check longest full candidate name first so "Ramesh Babu" beats "Ramesh".
+            for cand in sorted(cands, key=lambda c: len(c["name"]), reverse=True):
                 if cand["name"].lower() in low:
                     return TurnIntent(
                         action="disambiguate",
                         customer_name=cand["name"],
                         reply_language=lang,
                     )
+            if any(w in low for w in ("first", "1st", "pehla", "modati")) and cands:
+                return TurnIntent(action="disambiguate", customer_name=cands[0]["name"], reply_language=lang)
+            if any(w in low for w in ("second", "2nd", "doosra", "rendava")) and len(cands) >= 2:
+                return TurnIntent(action="disambiguate", customer_name=cands[1]["name"], reply_language=lang)
 
     if any(w in low for w in ("balance", "baki", "kitna", "entha", "owes how much", "due")):
         return TurnIntent(
@@ -299,14 +319,15 @@ def _build_system_prompt(customer_names: list[str], pending_draft: dict[str, Any
         f"Known customers: {', '.join(customer_names) or 'None'}\n"
         f"Active pending draft: {draft_txt}\n"
         "Return strictly ONE JSON object with ONLY these exact keys:\n"
-        '{"action": "add_credit|record_payment|check_balance|confirm|cancel|disambiguate|update_amount|undo|clarify", '
+        '{"action": "add_credit|record_payment|check_balance|confirm|cancel|disambiguate|update_amount|update_customer|undo|clarify", '
         '"customer_name": string|null, "amount_rupees": number|null, "items_note": string, "reply_language": "en-IN|hi-IN|te-IN"}\n'
         "Rules:\n"
         "- Convert spoken number words (like 'two hundred and forty') to numeric amount_rupees (240).\n"
         "- Set reply_language='te-IN' if the utterance has Telugu script or Telugu words, 'hi-IN' if Hindi/Hinglish, else 'en-IN'.\n"
         "- Never invent a surname. If the user says only 'Ramesh', output customer_name='Ramesh'.\n"
         "- For credit/taking goods -> action='add_credit'. For payments received -> action='record_payment'.\n"
-        "- If active pending draft is AMBIGUOUS_CUSTOMER and user chooses one name -> action='disambiguate'.\n"
+        "- If active pending draft is AMBIGUOUS_CUSTOMER and user picks one of the listed candidates (by name, 'first'/'second', or balance) -> action='disambiguate' with that exact candidate customer_name.\n"
+        "- If active pending draft exists and user changes the customer to a DIFFERENT or NEW name (e.g. 'no change name to Kiran' or 'put it on Rameshwar') -> action='update_customer' with the new customer_name.\n"
         "- If active pending draft exists and user corrects the amount (e.g. 'no make it 240') -> action='update_amount' with new amount_rupees.\n"
         "- If user confirms pending draft -> action='confirm'. Cancels -> action='cancel'.\n"
         "- Ignore phone numbers when extracting amount_rupees.\n"
@@ -420,8 +441,10 @@ def format_localized_reply(
 ) -> str:
     """Concise, natural spoken reply in te-IN / hi-IN / en-IN using deterministic Python values (cuts TTS cost ~40%)."""
     if lang == "te-IN":
-        if guardrail_state == "PENDING_CONFIRM" and draft:
+        if guardrail_state in ("PENDING_CONFIRM", "PENDING_NEW_CUSTOMER") and draft:
             kind_te = "అప్పు" if draft["kind"] == "udhaar" else "జమ"
+            if guardrail_state == "PENDING_NEW_CUSTOMER":
+                return f"{draft['customer_name']} కొత్త ఖాతాగా చేర్చి {draft['amount_display']} {kind_te} నమోదు చేయాలా? కన్ఫర్మ్ లేదా క్యాన్సిల్ చెప్పండి."
             return f"{draft['customer_name']} ఖాతాలో {draft['amount_display']} {kind_te} నమోదు చేయాలా? కన్ఫర్మ్ లేదా క్యాన్సిల్ చెప్పండి."
         if guardrail_state == "BLOCKED_AMBIGUOUS_CUSTOMER" and draft and draft.get("candidates"):
             opts = " లేదా ".join(f"{c['name']} ({c['balance_display']})" for c in draft["candidates"][:3])
@@ -431,8 +454,10 @@ def format_localized_reply(
         if guardrail_state == "CANCELLED":
             return "ఎంట్రీ క్యాన్సిల్ చేశాము. ఖాతా మారలేదు."
     if lang == "hi-IN":
-        if guardrail_state == "PENDING_CONFIRM" and draft:
+        if guardrail_state in ("PENDING_CONFIRM", "PENDING_NEW_CUSTOMER") and draft:
             kind_hi = "उधार" if draft["kind"] == "udhaar" else "जमा"
+            if guardrail_state == "PENDING_NEW_CUSTOMER":
+                return f"{draft['customer_name']} को नया ग्राहक जोड़कर {draft['amount_display']} {kind_hi} सेव करें? कन्फर्म या कैंसल बोलिए।"
             return f"{draft['customer_name']} के खाते में {draft['amount_display']} {kind_hi} सेव करें? कन्फर्म या कैंसल बोलिए।"
         if guardrail_state == "BLOCKED_AMBIGUOUS_CUSTOMER" and draft and draft.get("candidates"):
             opts = " या ".join(f"{c['name']} ({c['balance_display']})" for c in draft["candidates"][:3])

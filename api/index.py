@@ -95,6 +95,32 @@ class UndoRequest(BaseModel):
     session_id: str = "default"
 
 
+def _pick_candidate_id(pending: dict, customer_name: str | None, transcript: str) -> int | None:
+    cands = pending.get("candidates") or []
+    if not cands:
+        return None
+    q = (customer_name or "").strip().strip(".,!?").lower()
+    t = (transcript or "").strip().strip(".,!?").lower()
+    # 1. Exact full-name match resolves "Ramesh" cleanly even when "Ramesh Babu" also exists.
+    for cand in cands:
+        if q and cand["name"].lower() == q:
+            return int(cand["id"])
+    # 2. Longest full-name match in transcript resolves "Ramesh Babu" before "Ramesh".
+    for cand in sorted(cands, key=lambda c: len(c["name"]), reverse=True):
+        if cand["name"].lower() in t:
+            return int(cand["id"])
+    # 3. Ordinal ("first"/"second") or balance amount ("450"/"1200").
+    if any(w in t for w in ("first", "1st", "pehla", "modati")):
+        return int(cands[0]["id"])
+    if len(cands) >= 2 and any(w in t for w in ("second", "2nd", "doosra", "rendava")):
+        return int(cands[1]["id"])
+    for cand in cands:
+        bal_num = str(int(round(abs(cand.get("balance_paise", 0)) / 100)))
+        if bal_num != "0" and bal_num in t.replace(",", ""):
+            return int(cand["id"])
+    return None
+
+
 async def _execute_intent(
     session_id: str,
     mode: str,
@@ -133,10 +159,32 @@ async def _execute_intent(
         state = res["guardrail_state"]
         reply = res["message"]
         result_draft = res.get("draft")
+    elif intent.action == "update_customer" and pending and (intent.customer_name or "").strip():
+        res = ledger.propose_entry(
+            session_id=session_id,
+            customer_query=intent.customer_name or "",
+            kind=pending["kind"],
+            amount_rupees=intent.amount_rupees or pending["amount_rupees"],
+            note=intent.items_note or pending.get("note", ""),
+        )
+        state = res["guardrail_state"]
+        reply = res["message"]
+        result_draft = res.get("draft")
     elif intent.action == "disambiguate" and pending:
-        matches = ledger.find_customer_matches(intent.customer_name or "")
-        chosen_id = matches[0]["id"] if len(matches) == 1 else None
-        res = ledger.resolve_draft(session_id, "disambiguate", chosen_customer_id=chosen_id)
+        chosen_id = _pick_candidate_id(pending, intent.customer_name, transcript)
+        if chosen_id is not None:
+            res = ledger.resolve_draft(session_id, "disambiguate", chosen_customer_id=chosen_id)
+        elif (intent.customer_name or "").strip():
+            # User named a different or brand-new customer instead of one of the ambiguous candidates.
+            res = ledger.propose_entry(
+                session_id=session_id,
+                customer_query=intent.customer_name or "",
+                kind=pending["kind"],
+                amount_rupees=pending["amount_rupees"],
+                note=pending.get("note", ""),
+            )
+        else:
+            res = ledger.resolve_draft(session_id, "disambiguate", chosen_customer_id=None)
         state = res["guardrail_state"]
         reply = res["message"]
         result_draft = res.get("draft")

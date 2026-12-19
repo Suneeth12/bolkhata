@@ -28,7 +28,7 @@
       --mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
     }
 
-    * { box-sizing: border-box; }
+    * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
     ::selection { background: #ccfbf1; color: #0f172a; }
     body {
       margin: 0;
@@ -188,6 +188,7 @@
       align-items: center;
       justify-content: center;
       gap: 6px;
+      user-select: none;
       transition: background-color 150ms ease-out, border-color 150ms ease-out, transform 150ms ease-out;
     }
     button:active:not(:disabled) { transform: scale(0.98); }
@@ -204,6 +205,11 @@
       background: var(--red);
       color: #ffffff;
       border-color: var(--red);
+      min-height: 40px;
+    }
+    button.recording:hover:not(:disabled) {
+      background: #7f1d1d;
+      color: #ffffff;
     }
     button.teal {
       background: var(--teal);
@@ -216,6 +222,7 @@
       border-color: #fecaca;
       background: var(--red-soft);
     }
+    button.danger-outline:hover:not(:disabled) { background: #fee2e2; }
     button.sm, button.primary.sm {
       min-height: 32px;
       padding: 5px 10px;
@@ -360,8 +367,8 @@
       margin-top: 12px;
       flex-wrap: wrap;
     }
-    .add-row input[name="name"] { flex: 1.4; min-width: 140px; }
-    .add-row input[name="phone"] { flex: 1; min-width: 120px; }
+    .add-row input[name="name"] { flex: 1.4; min-width: 0; }
+    .add-row input[name="phone"] { flex: 1; min-width: 0; }
 
     .trace-list {
       display: flex;
@@ -427,7 +434,7 @@
       .transcript { max-height: 360px; }
       .trace-list { max-height: 320px; }
     }
-    @media (max-width: 920px) {
+    @media (max-width: 1024px) {
       .grid { grid-template-columns: 1fr; }
     }
     @media (max-width: 600px) {
@@ -549,8 +556,8 @@
             </div>
 
             <form id="addCustForm" class="add-row">
-              <input type="text" name="name" autocomplete="off" aria-label="Customer name" placeholder="Add customer name…" required />
-              <input type="tel" inputmode="numeric" name="phone" autocomplete="off" aria-label="Phone number" placeholder="10-digit phone (optional)" />
+              <input type="text" name="name" autocomplete="off" aria-label="Customer name" placeholder="Customer name…" required />
+              <input type="tel" inputmode="numeric" name="phone" autocomplete="off" aria-label="Phone number" placeholder="Phone (optional)" />
               <button class="sm" type="submit">Add customer</button>
             </form>
           </div>
@@ -632,6 +639,10 @@
     let scriptNode = null;
     let pcmChunks = [];
     let recording = false;
+    let handsFreeActive = false;
+    let heardSpeech = false;
+    let lastSpeechAt = 0;
+    let recStartedAt = 0;
 
     function safeWaUrl(url) {
       return typeof url === "string" && url.startsWith("https://wa.me/") ? url : "#";
@@ -666,11 +677,25 @@
       ).join("");
     }
 
-    function playBase64Audio(b64) {
-      if (!b64 || els.silentToggle.checked) return;
+    function playBase64Audio(b64, onDone = null) {
+      if (!b64 || els.silentToggle.checked) {
+        if (onDone) onDone();
+        return;
+      }
+      els.replyAudio.onended = () => {
+        els.replyAudio.onended = null;
+        if (onDone) onDone();
+      };
+      els.replyAudio.onerror = () => {
+        els.replyAudio.onerror = null;
+        if (onDone) onDone();
+      };
       els.replyAudio.src = "data:audio/wav;base64," + b64;
-      els.replyAudio.style.display = "block";
-      els.replyAudio.play().catch(() => {});
+      els.replyAudio.style.display = "none";
+      els.replyAudio.play().catch(() => {
+        els.replyAudio.style.display = "block";
+        if (onDone) onDone();
+      });
     }
 
     function renderBanner(draft) {
@@ -812,6 +837,7 @@
 
     async function sendTextTurn(text, mode = "text") {
       if (busy) return;
+      handsFreeActive = false;
       setBusy(true);
       try {
         els.statusNotice.style.display = "none";
@@ -847,6 +873,7 @@
 
     async function resolveDraft(decision, chosenCustomerId = null, correctedAmount = null) {
       if (busy) return;
+      handsFreeActive = false;
       setBusy(true);
       try {
         const res = await fetch("/api/draft/resolve", {
@@ -912,75 +939,128 @@
       return new Blob([buf], { type: "audio/wav" });
     }
 
-    async function toggleMic() {
+    async function stopAndSend(manualCancelIfSilent = false) {
+      if (!recording) return;
       const btnLabel = document.getElementById("micBtnLabel");
-      if (recording) {
-        recording = false;
-        if (recTimer) { clearInterval(recTimer); recTimer = null; }
-        els.micBtn.className = "primary";
-        btnLabel.textContent = "Tap to speak";
-        els.micStatus.textContent = "Checking…";
-        setBusy(true);
-        try {
-          if (scriptNode) scriptNode.disconnect();
-          const rate = audioCtx ? audioCtx.sampleRate : 48000;
-          if (mediaStream) mediaStream.getTracks().forEach(t => t.stop());
-          if (audioCtx) await audioCtx.close();
+      recording = false;
+      if (recTimer) { clearInterval(recTimer); recTimer = null; }
+      els.micBtn.className = "primary";
+      btnLabel.textContent = "Tap to speak";
 
-          const wavBlob = encodeWav16k(pcmChunks, rate);
-          const fd = new FormData();
-          fd.append("audio", wavBlob, "turn.wav");
-          fd.append("language_hint", "auto");
-          fd.append("session_id", sessionId);
-          fd.append("silent", String(els.silentToggle.checked));
+      const hadVoice = heardSpeech;
+      const rate = audioCtx ? audioCtx.sampleRate : 48000;
+      if (scriptNode) { scriptNode.onaudioprocess = null; scriptNode.disconnect(); scriptNode = null; }
+      if (mediaStream) { mediaStream.getTracks().forEach(t => t.stop()); mediaStream = null; }
+      if (audioCtx) { await audioCtx.close().catch(() => {}); audioCtx = null; }
 
-          const res = await fetch("/api/turn/audio", { method: "POST", body: fd });
-          const data = await res.json();
-          if (!res.ok) {
-            showNotice(esc(data.detail || "Audio turn failed"), true);
-            els.micStatus.textContent = "Speak in Telugu, Hindi, or English.";
-            await loadState();
-            return;
-          }
-          pushMessage("user", data.transcript, `audio · ${data.language}`);
-          pushMessage("agent", data.reply_text, data.guardrail_state);
-          playBase64Audio(data.audio_base64);
-          renderState(data.state);
-          els.micStatus.textContent = `Done (STT ${data.trace.stt_ms}ms, LLM ${data.trace.llm_ms}ms, TTS ${data.trace.tts_ms}ms).`;
-        } catch (err) {
-          showNotice("Upload failed: " + esc(err.message), true);
-          els.micStatus.textContent = "Speak in Telugu, Hindi, or English.";
-        } finally {
-          setBusy(false);
-        }
+      if (manualCancelIfSilent && !hadVoice) {
+        handsFreeActive = false;
+        els.micStatus.textContent = "Speak in Telugu, Hindi, or English.";
         return;
       }
 
-      if (busy) return;
+      els.micStatus.textContent = "Checking…";
+      setBusy(true);
       try {
+        const wavBlob = encodeWav16k(pcmChunks, rate);
+        const fd = new FormData();
+        fd.append("audio", wavBlob, "turn.wav");
+        fd.append("language_hint", "auto");
+        fd.append("session_id", sessionId);
+        fd.append("silent", String(els.silentToggle.checked));
+
+        const res = await fetch("/api/turn/audio", { method: "POST", body: fd });
+        const data = await res.json();
+        if (!res.ok) {
+          handsFreeActive = false;
+          showNotice(esc(data.detail || "Audio turn failed"), true);
+          els.micStatus.textContent = "Speak in Telugu, Hindi, or English.";
+          await loadState();
+          return;
+        }
+        els.statusNotice.style.display = "none";
+        pushMessage("user", data.transcript, `audio · ${data.language}`);
+        pushMessage("agent", data.reply_text, data.guardrail_state);
+        renderState(data.state);
+        if (data.whatsapp_url) {
+          showNotice(`Saved. <a target="_blank" rel="noopener" href="${esc(safeWaUrl(data.whatsapp_url))}">Open WhatsApp receipt</a>`);
+        }
+
+        const shouldAutoContinue = Boolean(handsFreeActive && data.state && data.state.pending_draft && !els.silentToggle.checked);
+        els.micStatus.textContent = shouldAutoContinue
+          ? "Speaking… will listen for your reply."
+          : `Done (STT ${data.trace.stt_ms}ms, LLM ${data.trace.llm_ms}ms, TTS ${data.trace.tts_ms}ms).`;
+
+        playBase64Audio(data.audio_base64, () => {
+          if (shouldAutoContinue && !recording && !busy) {
+            setTimeout(() => {
+              if (handsFreeActive && !recording && !busy) startListening();
+            }, 250);
+          } else if (!shouldAutoContinue) {
+            handsFreeActive = false;
+          }
+        });
+      } catch (err) {
+        handsFreeActive = false;
+        showNotice("Upload failed: " + esc(err.message), true);
+        els.micStatus.textContent = "Speak in Telugu, Hindi, or English.";
+      } finally {
+        setBusy(false);
+      }
+    }
+
+    async function startListening() {
+      if (busy || recording) return;
+      const btnLabel = document.getElementById("micBtnLabel");
+      try {
+        els.replyAudio.pause();
         pcmChunks = [];
-        mediaStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        heardSpeech = false;
+        recStartedAt = performance.now();
+        lastSpeechAt = recStartedAt;
+        mediaStream = await navigator.mediaDevices.getUserMedia({
+          audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+        });
         audioCtx = new (window.AudioContext || window.webkitAudioContext)();
         if (audioCtx.state === "suspended") await audioCtx.resume();
         const source = audioCtx.createMediaStreamSource(mediaStream);
         scriptNode = audioCtx.createScriptProcessor(4096, 1, 1);
         scriptNode.onaudioprocess = (e) => {
-          if (recording) pcmChunks.push(new Float32Array(e.inputBuffer.getChannelData(0)));
+          if (!recording) return;
+          const samples = new Float32Array(e.inputBuffer.getChannelData(0));
+          pcmChunks.push(samples);
+          let sumSq = 0;
+          for (let i = 0; i < samples.length; i++) sumSq += samples[i] * samples[i];
+          const rms = Math.sqrt(sumSq / samples.length);
+          const now = performance.now();
+          if (rms > 0.015) {
+            if (!heardSpeech) {
+              heardSpeech = true;
+              els.micStatus.textContent = "Hearing you… pause when done.";
+            }
+            lastSpeechAt = now;
+          } else if (heardSpeech && (now - lastSpeechAt) >= 1300) {
+            stopAndSend(false);
+          } else if (!heardSpeech && (now - recStartedAt) >= 8000) {
+            stopAndSend(true);
+          }
         };
         source.connect(scriptNode);
         scriptNode.connect(audioCtx.destination);
         recording = true;
         recSeconds = 0;
         els.micBtn.className = "recording";
-        btnLabel.textContent = "Stop & send (0:00)";
+        btnLabel.textContent = "Listening (0:00)";
         recTimer = setInterval(() => {
           recSeconds += 1;
           const m = Math.floor(recSeconds / 60);
           const s = String(recSeconds % 60).padStart(2, "0");
-          btnLabel.textContent = `Stop & send (${m}:${s})`;
+          btnLabel.textContent = `Listening (${m}:${s})`;
+          if (recSeconds >= 14) stopAndSend(false);
         }, 1000);
-        els.micStatus.textContent = "Listening… tap Stop & send when done.";
+        els.micStatus.textContent = "Listening… speak now (auto-sends on pause).";
       } catch (err) {
+        handsFreeActive = false;
         let hint = "Open this link in Chrome/Brave and allow Microphone in browser and device Settings.";
         try {
           if (navigator.permissions && navigator.permissions.query) {
@@ -994,6 +1074,16 @@
         } catch (_) {}
         showNotice(`Microphone unavailable (${esc(err.message)}). ${hint}`, true);
       }
+    }
+
+    async function toggleMic() {
+      els.micBtn.blur();
+      if (recording) {
+        await stopAndSend(true);
+        return;
+      }
+      handsFreeActive = true;
+      await startListening();
     }
 
     els.micBtn.onclick = toggleMic;

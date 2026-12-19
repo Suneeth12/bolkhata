@@ -214,3 +214,43 @@ def test_add_and_update_customer_phone_flows_to_whatsapp(tmp_path) -> None:
     # Reject malformed short phone numbers cleanly
     with pytest.raises(ValueError):
         ledger.add_customer("Kiran", "12345")
+
+
+def test_spoken_exact_disambiguation_and_mid_draft_name_change(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("BOLKHATA_DB_PATH", str(tmp_path / "voice_flow.db"))
+    monkeypatch.delenv("SARVAM_API_KEY", raising=False)
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    import api.index as idx
+
+    idx.ledger = Ledger(db_path=str(tmp_path / "voice_flow.db"))
+    client = TestClient(idx.app)
+
+    # 1. Ambiguous "Ramesh" -> blocked with [Ramesh, Ramesh Babu]
+    t1 = client.post("/api/turn/text", json={"text": "Ramesh took 550", "mode": "replay", "session_id": "v1"})
+    assert t1.status_code == 200
+    assert t1.json()["guardrail_state"] == "BLOCKED_AMBIGUOUS_CUSTOMER"
+
+    # 2. Saying exact "Ramesh." must pick Ramesh (not loop forever!)
+    t2 = client.post("/api/turn/text", json={"text": "Ramesh.", "mode": "replay", "session_id": "v1"})
+    assert t2.status_code == 200
+    assert t2.json()["guardrail_state"] == "PENDING_CONFIRM"
+    assert t2.json()["state"]["pending_draft"]["customer_name"] == "Ramesh"
+
+    # 3. Changing name mid-draft to a similar NEW name ("Rameshwar") must NOT hijack Ramesh
+    t3 = client.post(
+        "/api/turn/text",
+        json={"text": "no, change name to Rameshwar", "mode": "replay", "session_id": "v1"},
+    )
+    assert t3.status_code == 200
+    assert t3.json()["guardrail_state"] == "PENDING_NEW_CUSTOMER"
+    draft3 = t3.json()["state"]["pending_draft"]
+    assert draft3["customer_name"] == "Rameshwar"
+    assert draft3["reason"] == "NEW_CUSTOMER_CONFIRM"
+    assert draft3["amount_rupees"] == 550.0
+
+    # 4. Spoken "yes" confirms & creates Rameshwar with ₹550 without clicking Confirm button
+    t4 = client.post("/api/turn/text", json={"text": "yes", "mode": "replay", "session_id": "v1"})
+    assert t4.status_code == 200
+    assert t4.json()["guardrail_state"] == "COMMITTED"
+    rameshwar = next(c for c in t4.json()["state"]["customers"] if c["name"] == "Rameshwar")
+    assert rameshwar["balance_display"] == "₹550"

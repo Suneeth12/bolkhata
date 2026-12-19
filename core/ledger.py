@@ -210,7 +210,8 @@ class Ledger:
         if token_hits:
             return token_hits
 
-        # Fallback: fuzzy edit similarity >= 0.72 for noisy STT spelling variance.
+        # Fallback: fuzzy edit similarity >= 0.82 catches STT typos (e.g. Sunitha -> Sunita)
+        # without hijacking genuinely new similar names (e.g. Rameshwar vs Ramesh).
         scored = []
         for c in enriched:
             nl = c["name"].lower()
@@ -218,7 +219,7 @@ class Ledger:
                 difflib.SequenceMatcher(None, q, nl).ratio(),
                 max((difflib.SequenceMatcher(None, q, t).ratio() for t in nl.split()), default=0.0),
             )
-            if ratio >= 0.72:
+            if ratio >= 0.82:
                 scored.append((ratio, c))
         scored.sort(key=lambda item: item[0], reverse=True)
         return [c for _, c in scored]
