@@ -245,9 +245,13 @@ class Ledger:
             "created_at": row["created_at"],
         }
 
-    def get_pending_draft(self, session_id: str) -> dict[str, Any] | None:
+    def get_pending_draft(self, session_id: str, include_candidates: bool = True) -> dict[str, Any] | None:
         rows = self.db.query("SELECT * FROM pending_drafts WHERE session_id = ?", (session_id,))
-        return self._format_draft_row(rows[0]) if rows else None
+        if not rows:
+            return None
+        if not include_candidates:
+            return self._format_draft_row(rows[0], customers_by_id={})
+        return self._format_draft_row(rows[0])
 
     def propose_entry(
         self,
@@ -359,7 +363,7 @@ class Ledger:
         chosen_customer_id: int | None = None,
         corrected_amount: float | None = None,
     ) -> dict[str, Any]:
-        draft = self.get_pending_draft(session_id)
+        draft = self.get_pending_draft(session_id, include_candidates=False)
         if not draft:
             return {
                 "guardrail_state": "NO_PENDING_DRAFT",
@@ -380,16 +384,26 @@ class Ledger:
                 return {
                     "guardrail_state": "BLOCKED_AMBIGUOUS_CUSTOMER",
                     "message": "Please choose which customer to update.",
-                    "draft": draft,
+                    "draft": self.get_pending_draft(session_id),
                 }
-            cust = self.get_customer_by_id(int(chosen_customer_id))
-            if not cust:
+            cust_rows, bal_rows = self.db.query_batch(
+                [
+                    ("SELECT id, name, phone FROM customers WHERE id = ?", (int(chosen_customer_id),)),
+                    (
+                        "SELECT COALESCE(SUM(CASE WHEN kind='udhaar' THEN amount_paise ELSE -amount_paise END), 0) AS bal "
+                        "FROM entries WHERE customer_id = ? AND status = 'COMMITTED'",
+                        (int(chosen_customer_id),),
+                    ),
+                ]
+            )
+            if not cust_rows:
                 return {
                     "guardrail_state": "BLOCKED_AMBIGUOUS_CUSTOMER",
                     "message": "Selected customer was not found.",
-                    "draft": draft,
+                    "draft": self.get_pending_draft(session_id),
                 }
-            bal = self.get_customer_balance_paise(cust["id"])
+            cust = cust_rows[0]
+            bal = int(bal_rows[0]["bal"]) if bal_rows else 0
             self.db.execute(
                 """
                 UPDATE pending_drafts
@@ -398,12 +412,19 @@ class Ledger:
                 """,
                 (cust["id"], cust["name"], session_id),
             )
+            updated_draft = {
+                **draft,
+                "customer_id": cust["id"],
+                "customer_name": cust["name"],
+                "candidates": [],
+                "reason": "READBACK_CONFIRM",
+            }
             label = "udhaar (credit)" if draft["kind"] == "udhaar" else "jama (payment)"
             note_part = f" for {draft['note']}" if draft["note"] else ""
             return {
                 "guardrail_state": "PENDING_CONFIRM",
                 "message": f"Selected {cust['name']} ({format_rupees(bal)}). Confirm {draft['amount_display']} {label}{note_part}?",
-                "draft": self.get_pending_draft(session_id),
+                "draft": updated_draft,
             }
 
         if decision == "update_amount":
@@ -418,7 +439,12 @@ class Ledger:
                 "UPDATE pending_drafts SET amount_paise = ? WHERE session_id = ?",
                 (new_paise, session_id),
             )
-            updated = self.get_pending_draft(session_id)
+            updated = {
+                **draft,
+                "amount_paise": new_paise,
+                "amount_rupees": round(new_paise / 100.0, 2),
+                "amount_display": format_rupees(new_paise),
+            }
             label = "udhaar (credit)" if draft["kind"] == "udhaar" else "jama (payment)"
             return {
                 "guardrail_state": "PENDING_CONFIRM",
@@ -431,7 +457,7 @@ class Ledger:
                 return {
                     "guardrail_state": "BLOCKED_AMBIGUOUS_CUSTOMER",
                     "message": "Blocked: pick the exact customer before confirming.",
-                    "draft": draft,
+                    "draft": self.get_pending_draft(session_id),
                 }
             amount_paise = draft["amount_paise"]
             if corrected_amount is not None:
@@ -451,12 +477,22 @@ class Ledger:
                 cust = self.get_customer_by_id(int(cid)) or {"id": cid, "name": draft["customer_name"], "phone": ""}
 
             now = utc_now_iso()
-            self.db.execute(
-                "INSERT INTO entries (customer_id, kind, amount_paise, note, status, created_at) VALUES (?, ?, ?, ?, 'COMMITTED', ?)",
-                (cid, draft["kind"], amount_paise, draft["note"], now),
+            # Batch commit + draft cleanup + balance read into one pipeline round-trip.
+            _, _, bal_rows = self.db.query_batch(
+                [
+                    (
+                        "INSERT INTO entries (customer_id, kind, amount_paise, note, status, created_at) VALUES (?, ?, ?, ?, 'COMMITTED', ?)",
+                        (cid, draft["kind"], amount_paise, draft["note"], now),
+                    ),
+                    ("DELETE FROM pending_drafts WHERE session_id = ?", (session_id,)),
+                    (
+                        "SELECT COALESCE(SUM(CASE WHEN kind='udhaar' THEN amount_paise ELSE -amount_paise END), 0) AS bal "
+                        "FROM entries WHERE customer_id = ? AND status = 'COMMITTED'",
+                        (int(cid),),
+                    ),
+                ]
             )
-            self.db.execute("DELETE FROM pending_drafts WHERE session_id = ?", (session_id,))
-            new_bal = self.get_customer_balance_paise(int(cid))
+            new_bal = int(bal_rows[0]["bal"]) if bal_rows else 0
             label = "udhaar" if draft["kind"] == "udhaar" else "payment"
             action_line = (
                 f"Recorded {format_rupees(amount_paise)} {label}"

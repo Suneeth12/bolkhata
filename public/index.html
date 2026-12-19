@@ -309,6 +309,11 @@
       background: var(--surface);
     }
 
+    .table-wrap {
+      width: 100%;
+      overflow-x: auto;
+      -webkit-overflow-scrolling: touch;
+    }
     table {
       width: 100%;
       border-collapse: collapse;
@@ -414,8 +419,32 @@
       margin-top: 2px;
     }
 
+    @media (min-width: 1440px) {
+      .shell { max-width: 1480px; padding: 24px 32px 32px; }
+      .grid { gap: 20px; }
+      .stack { gap: 20px; }
+      .panel { padding: 20px; }
+      .transcript { max-height: 360px; }
+      .trace-list { max-height: 320px; }
+    }
     @media (max-width: 920px) {
       .grid { grid-template-columns: 1fr; }
+    }
+    @media (max-width: 600px) {
+      .shell { padding: 12px 12px 24px; }
+      .panel { padding: 14px; }
+      .metrics { gap: 16px; width: 100%; justify-content: space-between; }
+      .top-controls { width: 100%; }
+      input[type="text"], input[type="tel"], input[type="number"] {
+        font-size: 16px;
+        min-height: 40px;
+      }
+      .text-form button, .add-row button { min-height: 40px; }
+    }
+    @media (max-width: 520px) {
+      .col-secondary { display: none; }
+      .add-row input[name="name"], .add-row input[name="phone"] { flex: 1 1 100%; min-width: 0; }
+      .add-row button { width: 100%; }
     }
     @media (prefers-reduced-motion: reduce) {
       button { transition: none; }
@@ -505,17 +534,19 @@
 
           <div id="balancesView">
             <input type="text" id="custFilter" name="customer_filter" autocomplete="off" aria-label="Filter customers" placeholder="Filter customers…" style="width:100%; margin-bottom:12px;" />
-            <table>
-              <thead>
-                <tr>
-                  <th>Customer</th>
-                  <th>Last entry</th>
-                  <th style="text-align:right;">Balance</th>
-                  <th style="text-align:right;">Reminder</th>
-                </tr>
-              </thead>
-              <tbody id="ledgerBody"></tbody>
-            </table>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Customer</th>
+                    <th class="col-secondary">Last entry</th>
+                    <th style="text-align:right;">Balance</th>
+                    <th style="text-align:right;">Reminder</th>
+                  </tr>
+                </thead>
+                <tbody id="ledgerBody"></tbody>
+              </table>
+            </div>
 
             <form id="addCustForm" class="add-row">
               <input type="text" name="name" autocomplete="off" aria-label="Customer name" placeholder="Add customer name…" required />
@@ -525,17 +556,19 @@
           </div>
 
           <div id="historyView" style="display:none;">
-            <table>
-              <thead>
-                <tr>
-                  <th>Customer</th>
-                  <th>Type &amp; Note</th>
-                  <th style="text-align:right;">Amount</th>
-                  <th style="text-align:right;">Status</th>
-                </tr>
-              </thead>
-              <tbody id="historyBody"></tbody>
-            </table>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Customer</th>
+                    <th class="col-secondary">Type &amp; Note</th>
+                    <th style="text-align:right;">Amount</th>
+                    <th style="text-align:right;">Status</th>
+                  </tr>
+                </thead>
+                <tbody id="historyBody"></tbody>
+              </table>
+            </div>
           </div>
         </div>
 
@@ -712,7 +745,7 @@
         const balCls = c.balance_paise > 0 ? "due" : "clear";
         return `<tr>
           <td><strong>${esc(c.name)}</strong><br><span class="muted">${esc(c.phone_masked)}</span></td>
-          <td class="muted">${esc(last)}</td>
+          <td class="muted col-secondary">${esc(last)}</td>
           <td class="num ${balCls}">${esc(c.balance_display)}</td>
           <td style="text-align:right;"><a class="wa-link" target="_blank" rel="noopener" href="${esc(safeWaUrl(c.whatsapp_url))}">WhatsApp</a></td>
         </tr>`;
@@ -725,7 +758,7 @@
             const stCls = e.status === "COMMITTED" ? "committed" : "err";
             return `<tr>
               <td><strong>${esc(e.customer_name)}</strong></td>
-              <td class="muted">${esc(e.kind)}${e.note ? " · " + esc(e.note) : ""}</td>
+              <td class="muted col-secondary">${esc(e.kind)}${e.note ? " · " + esc(e.note) : ""}</td>
               <td class="num ${cls}">${esc(e.amount_display)}</td>
               <td style="text-align:right;"><span class="state-tag ${stCls}">${esc(e.status)}</span></td>
             </tr>`;
