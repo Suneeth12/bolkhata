@@ -10,11 +10,11 @@ if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
 from dotenv import load_dotenv
-from fastapi import FastAPI, File, Form, HTTPException, Query, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from core.ledger import Ledger
 from core.voice import (
@@ -47,15 +47,26 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+
+@app.middleware("http")
+async def security_headers(request: Request, call_next):
+    resp = await call_next(request)
+    resp.headers["X-Content-Type-Options"] = "nosniff"
+    resp.headers["X-Frame-Options"] = "DENY"
+    resp.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+    resp.headers["Permissions-Policy"] = "microphone=(self), camera=(), geolocation=()"
+    return resp
+
+
 ledger = Ledger()
 
 
 class TextTurnRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    text: str
-    language_hint: str = "auto"
-    session_id: str = "default"
+    text: str = Field(..., min_length=1, max_length=500)
+    language_hint: str = Field(default="auto", max_length=16)
+    session_id: str = Field(default="default", max_length=64)
     silent: bool = True
     mode: Literal["text", "replay"] = "text"
 
@@ -63,7 +74,7 @@ class TextTurnRequest(BaseModel):
 class DraftResolveRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    session_id: str = "default"
+    session_id: str = Field(default="default", max_length=64)
     decision: Literal["confirm", "cancel", "disambiguate", "update_amount"]
     chosen_customer_id: int | None = None
     corrected_amount: float | None = None
@@ -73,8 +84,8 @@ class DraftResolveRequest(BaseModel):
 class AddCustomerRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    name: str
-    phone: str = ""
+    name: str = Field(..., min_length=1, max_length=60)
+    phone: str = Field(default="", max_length=20)
 
 
 class UndoRequest(BaseModel):
@@ -318,7 +329,7 @@ async def turn_audio(
             guardrail_state="ERROR_STT",
             error=str(exc),
         )
-        raise HTTPException(status_code=502, detail=f"Speech transcription failed: {exc}") from exc
+        raise HTTPException(status_code=502, detail="Speech transcription temporarily unavailable. Please try again.") from exc
 
     if not transcript:
         raise HTTPException(status_code=422, detail="Could not hear any speech. Please try again closer to the mic.")

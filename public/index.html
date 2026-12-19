@@ -4,6 +4,10 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>BolKhata — Voice Credit Ledger</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230f766e'/%3E%3Cpath d='M16 7a3.5 3.5 0 0 1 3.5 3.5v5a3.5 3.5 0 1 1-7 0v-5A3.5 3.5 0 0 1 16 7zm-6 8.5a6 6 0 0 0 12 0M16 21.5V25m-3.5 0h7' stroke='white' stroke-width='2' stroke-linecap='round' fill='none'/%3E%3C/svg%3E" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
   <style>
     :root {
       --bg: #fafaf8;
@@ -18,20 +22,31 @@
       --amber: #b45309;
       --amber-soft: #fffbeb;
       --amber-line: #f59e0b;
-      --radius: 8px;
-      --font: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
-      --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      --radius: 12px;
+      --font: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      --mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
     }
 
     * { box-sizing: border-box; }
+    ::selection { background: #ccfbf1; color: #0f172a; }
     body {
       margin: 0;
       font-family: var(--font);
       background: var(--bg);
       color: var(--ink);
+      caret-color: var(--teal);
       font-size: 14px;
-      line-height: 1.45;
+      line-height: 1.5;
+      -webkit-font-smoothing: antialiased;
     }
+    a { text-underline-offset: 3px; }
+    button:focus-visible, input:focus-visible, select:focus-visible, a:focus-visible {
+      outline: 2px solid var(--teal);
+      outline-offset: 2px;
+    }
+    ::-webkit-scrollbar { width: 6px; height: 6px; }
+    ::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 999px; }
+    ::-webkit-scrollbar-track { background: transparent; }
 
     .shell {
       max-width: 1320px;
@@ -161,20 +176,27 @@
       font-family: inherit;
       font-size: 13px;
       font-weight: 500;
+      min-height: 36px;
       padding: 8px 14px;
-      border-radius: 6px;
+      border-radius: 8px;
       border: 1px solid var(--line);
       background: var(--surface);
       color: var(--ink);
       cursor: pointer;
-      transition: background-color 150ms ease-out, border-color 150ms ease-out;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      transition: background-color 150ms ease-out, border-color 150ms ease-out, transform 150ms ease-out;
     }
+    button:active:not(:disabled) { transform: scale(0.98); }
     button:hover:not(:disabled) { background: #f3f4f6; }
     button:disabled { opacity: 0.55; cursor: not-allowed; }
     button.primary {
       background: var(--ink);
       color: #ffffff;
       border-color: var(--ink);
+      min-height: 40px;
     }
     button.primary:hover:not(:disabled) { background: #1f2937; }
     button.recording {
@@ -429,8 +451,11 @@
           </div>
 
           <div class="voice-row">
-            <button id="micBtn" class="primary" type="button">Tap to speak</button>
-            <span id="micStatus" class="muted">Records 16kHz mono WAV and speaks reply. Replay buttons stay silent.</span>
+            <button id="micBtn" class="primary" type="button">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" x2="12" y1="19" y2="22"/></svg>
+              <span id="micBtnLabel">Tap to speak</span>
+            </button>
+            <span id="micStatus" class="muted" aria-live="polite">Records 16kHz mono WAV and speaks reply. Replay buttons stay silent.</span>
           </div>
           <audio id="replyAudio" controls style="display:none; width:100%; margin-bottom:12px;"></audio>
 
@@ -445,10 +470,10 @@
             <button type="submit">Send</button>
           </form>
 
-          <div id="statusNotice" class="notice" style="display:none;"></div>
+          <div id="statusNotice" class="notice" role="status" aria-live="polite" style="display:none;"></div>
         </div>
 
-        <div id="guardrailBanner" class="banner" style="display:none;">
+        <div id="guardrailBanner" class="banner" role="region" aria-live="polite" aria-label="Pending entry confirmation" style="display:none;">
           <div id="bannerTitle" class="banner-title">Pending confirmation</div>
           <p id="bannerMsg" class="banner-msg"></p>
           <div id="bannerActions" class="banner-actions"></div>
@@ -569,11 +594,24 @@
 
     const messages = [];
     let latestState = null;
+    let busy = false;
+    let recTimer = null;
+    let recSeconds = 0;
     let audioCtx = null;
     let mediaStream = null;
     let scriptNode = null;
     let pcmChunks = [];
     let recording = false;
+
+    function safeWaUrl(url) {
+      return typeof url === "string" && url.startsWith("https://wa.me/") ? url : "#";
+    }
+
+    function setBusy(state) {
+      busy = state;
+      els.micBtn.disabled = state && !recording;
+      document.querySelectorAll("[data-replay], #textForm button, #undoBtn").forEach(b => { b.disabled = state; });
+    }
 
     function esc(s) {
       const d = document.createElement("div");
@@ -680,7 +718,7 @@
           <td><strong>${esc(c.name)}</strong><br><span class="muted">${esc(c.phone_masked)}</span></td>
           <td class="muted">${esc(last)}</td>
           <td class="num ${balCls}">${esc(c.balance_display)}</td>
-          <td style="text-align:right;"><a class="wa-link" target="_blank" rel="noopener" href="${esc(c.whatsapp_url)}">WhatsApp</a></td>
+          <td style="text-align:right;"><a class="wa-link" target="_blank" rel="noopener" href="${esc(safeWaUrl(c.whatsapp_url))}">WhatsApp</a></td>
         </tr>`;
       }).join("");
 
@@ -742,6 +780,8 @@
     }
 
     async function sendTextTurn(text, mode = "text") {
+      if (busy) return;
+      setBusy(true);
       try {
         els.statusNotice.style.display = "none";
         const res = await fetch("/api/turn/text", {
@@ -765,35 +805,43 @@
         playBase64Audio(data.audio_base64);
         renderState(data.state);
         if (data.whatsapp_url) {
-          showNotice(`Saved. <a target="_blank" rel="noopener" href="${esc(data.whatsapp_url)}">Open WhatsApp receipt</a>`);
+          showNotice(`Saved. <a target="_blank" rel="noopener" href="${esc(safeWaUrl(data.whatsapp_url))}">Open WhatsApp receipt</a>`);
         }
       } catch (err) {
         showNotice("Network error: " + esc(err.message), true);
+      } finally {
+        setBusy(false);
       }
     }
 
     async function resolveDraft(decision, chosenCustomerId = null, correctedAmount = null) {
-      const res = await fetch("/api/draft/resolve", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          session_id: sessionId,
-          decision,
-          chosen_customer_id: chosenCustomerId,
-          corrected_amount: correctedAmount,
-          silent: els.silentToggle.checked,
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        showNotice(esc(data.detail || "Could not update draft"), true);
-        return;
-      }
-      pushMessage("agent", data.reply_text, data.guardrail_state);
-      playBase64Audio(data.audio_base64);
-      renderState(data.state);
-      if (data.whatsapp_url) {
-        showNotice(`Saved. <a target="_blank" rel="noopener" href="${esc(data.whatsapp_url)}">Open WhatsApp receipt</a>`);
+      if (busy) return;
+      setBusy(true);
+      try {
+        const res = await fetch("/api/draft/resolve", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            session_id: sessionId,
+            decision,
+            chosen_customer_id: chosenCustomerId,
+            corrected_amount: correctedAmount,
+            silent: els.silentToggle.checked,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          showNotice(esc(data.detail || "Could not update draft"), true);
+          return;
+        }
+        pushMessage("agent", data.reply_text, data.guardrail_state);
+        playBase64Audio(data.audio_base64);
+        renderState(data.state);
+        if (data.whatsapp_url) {
+          showNotice(`Saved. <a target="_blank" rel="noopener" href="${esc(safeWaUrl(data.whatsapp_url))}">Open WhatsApp receipt</a>`);
+        }
+      } finally {
+        setBusy(false);
       }
     }
 
@@ -834,39 +882,50 @@
     }
 
     async function toggleMic() {
+      const btnLabel = document.getElementById("micBtnLabel");
       if (recording) {
         recording = false;
+        if (recTimer) { clearInterval(recTimer); recTimer = null; }
         els.micBtn.className = "primary";
-        els.micBtn.textContent = "Tap to speak";
-        els.micStatus.textContent = "Uploading audio...";
-        if (scriptNode) scriptNode.disconnect();
-        const rate = audioCtx ? audioCtx.sampleRate : 48000;
-        if (mediaStream) mediaStream.getTracks().forEach(t => t.stop());
-        if (audioCtx) await audioCtx.close();
+        btnLabel.textContent = "Tap to speak";
+        els.micStatus.textContent = "Transcribing & checking guardrails...";
+        setBusy(true);
+        try {
+          if (scriptNode) scriptNode.disconnect();
+          const rate = audioCtx ? audioCtx.sampleRate : 48000;
+          if (mediaStream) mediaStream.getTracks().forEach(t => t.stop());
+          if (audioCtx) await audioCtx.close();
 
-        const wavBlob = encodeWav16k(pcmChunks, rate);
-        const fd = new FormData();
-        fd.append("audio", wavBlob, "turn.wav");
-        fd.append("language_hint", els.langSelect.value);
-        fd.append("session_id", sessionId);
-        fd.append("silent", String(els.silentToggle.checked));
+          const wavBlob = encodeWav16k(pcmChunks, rate);
+          const fd = new FormData();
+          fd.append("audio", wavBlob, "turn.wav");
+          fd.append("language_hint", els.langSelect.value);
+          fd.append("session_id", sessionId);
+          fd.append("silent", String(els.silentToggle.checked));
 
-        const res = await fetch("/api/turn/audio", { method: "POST", body: fd });
-        const data = await res.json();
-        if (!res.ok) {
-          showNotice(esc(data.detail || "Audio turn failed"), true);
+          const res = await fetch("/api/turn/audio", { method: "POST", body: fd });
+          const data = await res.json();
+          if (!res.ok) {
+            showNotice(esc(data.detail || "Audio turn failed"), true);
+            els.micStatus.textContent = "Ready.";
+            await loadState();
+            return;
+          }
+          pushMessage("user", data.transcript, `audio · ${data.language}`);
+          pushMessage("agent", data.reply_text, data.guardrail_state);
+          playBase64Audio(data.audio_base64);
+          renderState(data.state);
+          els.micStatus.textContent = `Done (STT ${data.trace.stt_ms}ms, LLM ${data.trace.llm_ms}ms, TTS ${data.trace.tts_ms}ms).`;
+        } catch (err) {
+          showNotice("Upload failed: " + esc(err.message), true);
           els.micStatus.textContent = "Ready.";
-          await loadState();
-          return;
+        } finally {
+          setBusy(false);
         }
-        pushMessage("user", data.transcript, `audio · ${data.language}`);
-        pushMessage("agent", data.reply_text, data.guardrail_state);
-        playBase64Audio(data.audio_base64);
-        renderState(data.state);
-        els.micStatus.textContent = `Done (STT ${data.trace.stt_ms}ms, LLM ${data.trace.llm_ms}ms).`;
         return;
       }
 
+      if (busy) return;
       try {
         pcmChunks = [];
         mediaStream = await navigator.mediaDevices.getUserMedia({ audio: true });
@@ -880,11 +939,18 @@
         source.connect(scriptNode);
         scriptNode.connect(audioCtx.destination);
         recording = true;
+        recSeconds = 0;
         els.micBtn.className = "recording";
-        els.micBtn.textContent = "Stop & send";
-        els.micStatus.textContent = "Listening... speak clearly, then click Stop & send.";
+        btnLabel.textContent = "Stop & send (0:00)";
+        recTimer = setInterval(() => {
+          recSeconds += 1;
+          const m = Math.floor(recSeconds / 60);
+          const s = String(recSeconds % 60).padStart(2, "0");
+          btnLabel.textContent = `Stop & send (${m}:${s})`;
+        }, 1000);
+        els.micStatus.textContent = "Listening... speak clearly, then tap Stop & send.";
       } catch (err) {
-        showNotice("Mic unavailable (requires HTTPS or localhost). Use Silent Replay below. " + esc(err.message), true);
+        showNotice("Mic unavailable (requires HTTPS or localhost). Use Replay buttons below. " + esc(err.message), true);
       }
     }
 
