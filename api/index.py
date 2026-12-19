@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import asyncio
 import os
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Literal
 
@@ -233,10 +235,18 @@ async def _execute_intent(
     )
     audio_b64 = None
     tts_ms = 0
-    if not silent and os.getenv("SARVAM_API_KEY", "").strip():
-        audio_b64, tts_ms = await synthesize_speech(reply_text, effective_lang)
-
     intent_dict = {**intent.model_dump(), "provider": provider}
+    should_tts = not silent and bool(os.getenv("SARVAM_API_KEY", "").strip())
+
+    if should_tts:
+        # Run TTS network call and DB snapshot read concurrently to shave ~400-500ms off voice turns.
+        (audio_b64, tts_ms), snapshot = await asyncio.gather(
+            synthesize_speech(reply_text, effective_lang),
+            asyncio.to_thread(ledger.get_snapshot, session_id),
+        )
+    else:
+        snapshot = ledger.get_snapshot(session_id)
+
     trace = ledger.log_trace(
         session_id=session_id,
         mode=mode,
@@ -249,15 +259,19 @@ async def _execute_intent(
         llm_ms=llm_ms,
         tts_ms=tts_ms,
     )
+    snapshot["traces"] = [trace, *(snapshot.get("traces") or [])][:20]
+    if state.startswith("BLOCKED_"):
+        snapshot["summary"]["blocked_writes"] = int(snapshot["summary"]["blocked_writes"]) + 1
     return {
         "transcript": trace["redacted_transcript"],
         "language": language,
         "reply_text": reply_text,
         "guardrail_state": state,
         "audio_base64": audio_b64,
+        "audio_mime": "audio/mpeg",
         "whatsapp_url": whatsapp_url,
         "trace": trace,
-        "state": ledger.get_snapshot(session_id),
+        "state": snapshot,
     }
 
 
@@ -338,7 +352,16 @@ async def turn_audio(
             status_code=503,
             detail="SARVAM_API_KEY is not set on this server. Add it in .env or use the Silent Replay / text controls.",
         )
-    used = ledger.count_live_turns_today()
+    # Batch turn-cap check, customer keyterms, and pending draft into 1 Turso round-trip.
+    today_prefix = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    cap_rows, name_rows, draft_rows = ledger.db.query_batch(
+        [
+            ("SELECT COUNT(*) AS cnt FROM traces WHERE mode = 'audio' AND created_at LIKE ?", (f"{today_prefix}%",)),
+            ("SELECT name FROM customers ORDER BY name ASC", ()),
+            ("SELECT * FROM pending_drafts WHERE session_id = ?", (session_id,)),
+        ]
+    )
+    used = int(cap_rows[0]["cnt"]) if cap_rows else 0
     if used >= DAILY_LIVE_TURN_CAP:
         raise HTTPException(
             status_code=429,
@@ -350,7 +373,7 @@ async def turn_audio(
     if len(raw) > MAX_AUDIO_BYTES:
         raise HTTPException(status_code=413, detail="Audio exceeds 4 MB limit. Please record under 20 seconds.")
 
-    names = ledger.list_customer_names()
+    names = [r["name"] for r in name_rows]
     try:
         transcript, detected_lang, stt_ms = await transcribe_audio(
             audio_bytes=raw,
@@ -386,7 +409,7 @@ async def turn_audio(
     if not transcript:
         raise HTTPException(status_code=422, detail="Could not hear any speech. Please try again closer to the mic.")
 
-    pending = ledger.get_pending_draft(session_id)
+    pending = ledger._format_draft_row(draft_rows[0]) if draft_rows else None
     intent, provider, llm_ms = await parse_intent(
         text=transcript,
         customer_names=names,
@@ -434,6 +457,7 @@ async def resolve_draft(req: DraftResolveRequest) -> dict:
         "guardrail_state": res["guardrail_state"],
         "whatsapp_url": res.get("whatsapp_url"),
         "audio_base64": audio_b64,
+        "audio_mime": "audio/mpeg",
         "trace": trace,
         "state": ledger.get_snapshot(req.session_id),
     }

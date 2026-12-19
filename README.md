@@ -10,7 +10,7 @@ Voice credit (udhaar/jama) ledger for local shops and families. Speak naturally 
 A normal voice chat app can transcribe speech, but it cannot safely own a money ledger. BolKhata puts deterministic Python code between the model and the database:
 
 - **Fuzzy name collision guard:** When both `Ramesh` (₹450) and `Ramesh Babu` (₹1,200) exist, Python blocks the write and asks which account to update (`_pick_candidate_id` resolves exact full names, ordinals, or balances; `0.82` fuzzy threshold avoids hijacking new similar names like `Rameshwar`).
-- **Continuous hands-free voice loop:** Tap **Tap to speak** once—pure-JS silence detection (`1.3s` pause, echo cancellation + noise suppression) sends each turn, speaks the reply, and keeps listening across disambiguation, mid-draft rename (`update_customer`), confirmation, and follow-up entries until you tap **End voice**, say `"done"` / `"bye"` / `"stop listening"`, or stay silent for `12s`.
+- **Continuous hands-free voice loop:** Tap **Tap to speak** once—pure-JS silence detection (`1.0s` pause, echo cancellation + noise suppression, leading/trailing silence trimmed) sends each turn, plays compact `16kHz` MP3 audio replies, and keeps listening across disambiguation, mid-draft rename (`update_customer`), confirmation, and follow-up entries until you tap **End voice**, say `"done"` / `"bye"` / `"stop listening"`, or stay silent for `12s`.
 - **2-step commit state machine:** `propose_entry` only creates a pending draft. Nothing is written to `entries` until `resolve_draft("confirm")` runs after spoken read-back (or button confirmation).
 - **Immutable undo:** Reversing the last entry marks it `REVERSED` instead of deleting the audit row.
 - **DPDP-safe PII redaction:** Phone numbers, Aadhaar-like numbers, PAN, and emails are masked before trace storage and JSONL export.
@@ -55,7 +55,7 @@ pytest -v
 - `core/ledger.py` - Synthetic dummy seed contacts, dynamic customer phone add/update, `0.82` fuzzy matching, 2-step draft/confirm state machine, immutable undo, `wa.me` link builder, PII redaction, JSONL trace export.
 - `core/voice.py` - Sarvam `saaras:v4` STT, `bulbul:v4-flash` TTS, keep-alive HTTP pooling, strict Pydantic `TurnIntent` schema (including `update_customer` and `end_session`), Gemini/Sarvam/offline parser chain, native Telugu/Hindi read-backs.
 - `public/index.html` - Single-screen responsive counter UI (1920x1080 desktop to 360px mobile) with pure-JS 16kHz mono PCM WAV recorder, continuous hands-free RMS VAD loop, `End voice` / `Mute audio` controls, conditional confirmation banner, live ledger, and trace panel.
-- `tests/test_bolkhata.py` - 17 unit and API tests covering every guardrail, disambiguation, mid-draft rename, `end_session`, optional `SHOP_NAME`, phone updates, and PII rule.
+- `tests/test_bolkhata.py` - 18 unit and API tests covering every guardrail, disambiguation, mid-draft rename, `end_session`, fast-path intents, optional `SHOP_NAME`, phone updates, and PII rule.
 
 ## Submission Notes
 
@@ -68,7 +68,7 @@ pytest -v
   - *Slow Turso writes and resets (~6.1s):* Sequential HTTP queries added up on Vercel serverless. Batching `get_snapshot`, `resolve_draft(confirm)`, and `reset_demo` into single Turso `/v2/pipeline` calls cut `/api/reset` to ~850 ms and `/api/state` to ~470 ms.
   - *Vercel FastAPI 404 on `/api/*`:* A catch-all rewrite in `vercel.json` mangled ASGI path routing. Removing the rewrite and using native Vercel FastAPI routing fixed all routes.
   - *Gemini JSON schema mismatch:* Gemini rejected `additionalProperties` from strict Pydantic schemas and returned 404 on `v1`. Stripped `additionalProperties` before the SDK call, pinned `v1beta`, and kept strict Pydantic validation on the response.
-  - *Extra clicking between voice turns & audio feedback:* Replaced one-shot mic stop with a continuous hands-free loop (`1.3s` pause auto-send, auto-relisten until **End voice**, `"done"`/`"bye"`, or `12s` silence guard) plus a `Mute audio` toggle for screen-share demos.
+  - *Voice latency (`STT 1716ms | LLM 360ms | TTS 1753ms`):* Switched TTS to `16kHz` MP3 (`bulbul:v4-flash`, 5.7x smaller payload, ~2x faster: `893ms/446KB` → `450ms/78KB`), trimmed leading/trailing silence from browser WAV uploads (`405ms` clean `saaras:v4`), added a `0ms` fast-path for 1-word commands (`yes`/`cancel`/`done`/exact candidate name), batched pre-STT Turso queries into 1 pipeline call, and overlapped TTS generation with the DB snapshot read.
   - *Demo phone privacy:* Replaced active-series `987650xxxx` demo numbers with synthetic dummy numbers (`9999999999`, `8888888888`, etc.) and fixed updating phones on existing customers so `wa.me` links always come from the DB.
 - **What I would build next in one week:** Per-user auth with Postgres row-level security, an offline browser queue for patchy shop Wi-Fi, an item price list, and streaming WebSocket barge-in (e.g., Silero VAD) tested on noisy counters.
 - **Tools and AI systems used:** Sarvam `saaras:v4`, `bulbul:v4-flash`, and `sarvam-105b-conversations`; Gemini 4 (`gemini-4-helium` / `gemini-4-hydrogen`) fallback via `google-genai`; FastAPI, SQLite / Turso, vanilla HTML/JS, and Vercel. AI coding tools were used for scaffolding and debugging; all guardrails, API flows, and live deployments were verified with automated tests and live runs.

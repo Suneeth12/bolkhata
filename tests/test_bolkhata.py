@@ -269,3 +269,16 @@ def test_end_session_voice_phrases(monkeypatch) -> None:
     assert parse_intent_fallback("done", ["Ramesh"], None).action == "end_session"
     # "done" during an active draft should NOT abruptly kill the session as end_session.
     assert parse_intent_fallback("done", ["Ramesh"], {"reason": "READBACK_CONFIRM"}).action != "end_session"
+
+
+def test_fast_path_intent_zero_llm_latency() -> None:
+    from core.voice import _fast_path_intent
+
+    assert _fast_path_intent("yes", {"reason": "READBACK_CONFIRM"}, "en-IN").action == "confirm"
+    assert _fast_path_intent("haan", {"reason": "READBACK_CONFIRM"}, "auto").action == "confirm"
+    assert _fast_path_intent("cancel", {"reason": "READBACK_CONFIRM"}, "en-IN").action == "cancel"
+    amb = {"reason": "AMBIGUOUS_CUSTOMER", "candidates": [{"id": 1, "name": "Ramesh"}, {"id": 2, "name": "Ramesh Babu"}]}
+    assert _fast_path_intent("Ramesh.", amb, "en-IN").customer_name == "Ramesh"
+    assert _fast_path_intent("Ramesh Babu", amb, "en-IN").customer_name == "Ramesh Babu"
+    assert _fast_path_intent("done", None, "en-IN").action == "end_session"
+    assert _fast_path_intent("Ramesh took 240 for sugar", None, "en-IN") is None

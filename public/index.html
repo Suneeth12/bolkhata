@@ -694,7 +694,7 @@
       ).join("");
     }
 
-    function playBase64Audio(b64, onDone = null) {
+    function playBase64Audio(b64, mime = "audio/mpeg", onDone = null) {
       if (!b64 || els.silentToggle.checked) {
         if (onDone) onDone();
         return;
@@ -707,7 +707,7 @@
         els.replyAudio.onerror = null;
         if (onDone) onDone();
       };
-      els.replyAudio.src = "data:audio/wav;base64," + b64;
+      els.replyAudio.src = `data:${mime || "audio/mpeg"};base64,` + b64;
       els.replyAudio.style.display = "none";
       els.replyAudio.play().catch(() => {
         els.replyAudio.style.display = "block";
@@ -876,7 +876,7 @@
         }
         pushMessage("user", data.transcript, `${mode} · ${data.language}`);
         pushMessage("agent", data.reply_text, data.guardrail_state);
-        playBase64Audio(data.audio_base64);
+        playBase64Audio(data.audio_base64, data.audio_mime);
         renderState(data.state);
         if (data.whatsapp_url) {
           showNotice(`Saved. <a target="_blank" rel="noopener" href="${esc(safeWaUrl(data.whatsapp_url))}">Open WhatsApp receipt</a>`);
@@ -910,7 +910,7 @@
           return;
         }
         pushMessage("agent", data.reply_text, data.guardrail_state);
-        playBase64Audio(data.audio_base64);
+        playBase64Audio(data.audio_base64, data.audio_mime);
         renderState(data.state);
         if (data.whatsapp_url) {
           showNotice(`Saved. <a target="_blank" rel="noopener" href="${esc(safeWaUrl(data.whatsapp_url))}">Open WhatsApp receipt</a>`);
@@ -926,13 +926,24 @@
       let off = 0;
       for (const c of floatChunks) { merged.set(c, off); off += c.length; }
 
+      // Trim leading/trailing silence (keep 150ms pad) to cut STT upload size & latency.
+      const pad = Math.floor(inputRate * 0.15);
+      const thresh = 0.012;
+      let startIdx = 0;
+      let endIdx = merged.length - 1;
+      while (startIdx < endIdx && Math.abs(merged[startIdx]) < thresh) startIdx += 1;
+      while (endIdx > startIdx && Math.abs(merged[endIdx]) < thresh) endIdx -= 1;
+      const trimmedStart = Math.max(0, startIdx - pad);
+      const trimmedEnd = Math.min(merged.length, endIdx + pad + 1);
+      const sliced = endIdx > startIdx ? merged.subarray(trimmedStart, trimmedEnd) : merged;
+
       const targetRate = 16000;
       const ratio = inputRate / targetRate;
-      const outLen = Math.max(1, Math.floor(merged.length / ratio));
+      const outLen = Math.max(1, Math.floor(sliced.length / ratio));
       const pcm = new Int16Array(outLen);
       for (let i = 0; i < outLen; i++) {
         const idx = Math.floor(i * ratio);
-        const s = Math.max(-1, Math.min(1, merged[idx] || 0));
+        const s = Math.max(-1, Math.min(1, sliced[idx] || 0));
         pcm[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
       }
 
@@ -1025,7 +1036,7 @@
             : `Done (STT ${data.trace.stt_ms}ms, LLM ${data.trace.llm_ms}ms, TTS ${data.trace.tts_ms}ms).`;
 
         audioPlayed = true;
-        playBase64Audio(data.audio_base64, () => {
+        playBase64Audio(data.audio_base64, data.audio_mime, () => {
           if (shouldAutoContinue && handsFreeActive && !recording) {
             if (relistenTimer) clearTimeout(relistenTimer);
             relistenTimer = setTimeout(() => {
@@ -1079,7 +1090,7 @@
               els.micStatus.textContent = "Hearing you… pause when done.";
             }
             lastSpeechAt = now;
-          } else if (heardSpeech && (now - lastSpeechAt) >= 1300) {
+          } else if (heardSpeech && (now - lastSpeechAt) >= 1000) {
             stopAndSend(false);
           } else if (!heardSpeech && (now - recStartedAt) >= 12000) {
             stopAndSend(true);
