@@ -423,14 +423,14 @@
           <div class="panel-head">
             <h2>Voice Counter</h2>
             <label class="toggle">
-              <input type="checkbox" id="silentToggle" checked />
-              Silent mode (no speaker output)
+              <input type="checkbox" id="silentToggle" />
+              Mute speaker (for screen-share calls)
             </label>
           </div>
 
           <div class="voice-row">
             <button id="micBtn" class="primary" type="button">Tap to speak</button>
-            <span id="micStatus" class="muted">Records 16kHz mono WAV. Uncheck silent mode for spoken reply.</span>
+            <span id="micStatus" class="muted">Records 16kHz mono WAV and speaks reply. Replay buttons stay silent.</span>
           </div>
           <audio id="replyAudio" controls style="display:none; width:100%; margin-bottom:12px;"></audio>
 
@@ -475,7 +475,7 @@
             </div>
             <div style="display:flex; gap:8px;">
               <button id="undoBtn" class="sm" type="button">Undo last</button>
-              <button id="resetBtn" class="sm" type="button">Reset demo</button>
+              <button id="resetBtn" class="sm" type="button">Reset sample</button>
             </div>
           </div>
 
@@ -752,7 +752,7 @@
             mode,
             session_id: sessionId,
             language_hint: els.langSelect.value,
-            silent: els.silentToggle.checked,
+            silent: mode === "replay" ? true : els.silentToggle.checked,
           }),
         });
         const data = await res.json();
@@ -871,6 +871,7 @@
         pcmChunks = [];
         mediaStream = await navigator.mediaDevices.getUserMedia({ audio: true });
         audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        if (audioCtx.state === "suspended") await audioCtx.resume();
         const source = audioCtx.createMediaStreamSource(mediaStream);
         scriptNode = audioCtx.createScriptProcessor(4096, 1, 1);
         scriptNode.onaudioprocess = (e) => {

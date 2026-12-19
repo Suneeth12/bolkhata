@@ -1,8 +1,13 @@
 from __future__ import annotations
 
 import os
+import sys
 from pathlib import Path
 from typing import Literal
+
+ROOT_DIR = Path(__file__).resolve().parent.parent
+if str(ROOT_DIR) not in sys.path:
+    sys.path.insert(0, str(ROOT_DIR))
 
 from dotenv import load_dotenv
 from fastapi import FastAPI, File, Form, HTTPException, Query, UploadFile
@@ -31,7 +36,6 @@ load_dotenv()
 MAX_AUDIO_BYTES = 4 * 1024 * 1024
 DAILY_LIVE_TURN_CAP = int(os.getenv("DAILY_LIVE_TURN_CAP", "50"))
 ALLOWED_ORIGINS = [o.strip() for o in os.getenv("ALLOWED_ORIGINS", "*").split(",") if o.strip()]
-ROOT_DIR = Path(__file__).resolve().parent.parent
 PUBLIC_DIR = ROOT_DIR / "public"
 
 app = FastAPI(title="BolKhata", version="0.1.0")
