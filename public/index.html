@@ -981,7 +981,18 @@
         }, 1000);
         els.micStatus.textContent = "Listening… tap Stop & send when done.";
       } catch (err) {
-        showNotice("Microphone blocked or unavailable. Use quick entries or type below. " + esc(err.message), true);
+        let hint = "Open this link in Chrome/Brave and allow Microphone in browser and device Settings.";
+        try {
+          if (navigator.permissions && navigator.permissions.query) {
+            const perm = await navigator.permissions.query({ name: "microphone" });
+            if (perm.state === "denied") {
+              hint = "Mic is blocked for this site. Tap the tune/lock icon in the address bar -> Permissions -> Allow Microphone, then reload.";
+            } else if (perm.state === "prompt") {
+              hint = "Device OS or in-app browser blocked the mic without prompting. Open in Chrome/Brave and enable Microphone for the browser in phone/Windows Settings.";
+            }
+          }
+        } catch (_) {}
+        showNotice(`Microphone unavailable (${esc(err.message)}). ${hint}`, true);
       }
     }
 
