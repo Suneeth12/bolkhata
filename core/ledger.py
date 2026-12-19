@@ -18,11 +18,11 @@ EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
 MAX_AMOUNT_RUPEES = 100_000.0
 
 SEED_CUSTOMERS = [
-    ("Ramesh", "9876501111", 450, "2kg rice, dal"),
-    ("Ramesh Babu", "9876502222", 1200, "cooking oil tin, atta"),
-    ("Sunita Devi", "9876503333", 750, "milk & groceries"),
-    ("Lakshmi Narayana", "9876504444", 320, "sugar, tea powder"),
-    ("Venkatesh", "9876505555", 0, ""),
+    ("Ramesh", "9999999999", 450, "2kg rice, dal"),
+    ("Ramesh Babu", "8888888888", 1200, "cooking oil tin, atta"),
+    ("Sunita Devi", "7777777777", 750, "milk & groceries"),
+    ("Lakshmi Narayana", "6666666666", 320, "sugar, tea powder"),
+    ("Venkatesh", "9999988888", 0, ""),
 ]
 
 
@@ -136,13 +136,27 @@ class Ledger:
         clean = re.sub(r"\s+", " ", name.strip())
         if not clean:
             raise ValueError("Customer name is required.")
-        clean_phone = re.sub(r"\D", "", phone or "")[-10:]
+        raw_digits = re.sub(r"\D", "", phone or "")
+        if not raw_digits:
+            clean_phone = ""
+        elif len(raw_digits) == 10:
+            clean_phone = raw_digits
+        elif len(raw_digits) == 11 and raw_digits.startswith("0"):
+            clean_phone = raw_digits[1:]
+        elif len(raw_digits) == 12 and raw_digits.startswith("91"):
+            clean_phone = raw_digits[2:]
+        else:
+            raise ValueError("Enter a valid 10-digit mobile number (or leave blank).")
         existing = self.db.query(
             "SELECT id, name, phone FROM customers WHERE LOWER(name) = LOWER(?)",
             (clean,),
         )
         if existing:
-            return existing[0]
+            row = existing[0]
+            if clean_phone and clean_phone != (row.get("phone") or ""):
+                self.db.execute("UPDATE customers SET phone = ? WHERE id = ?", (clean_phone, row["id"]))
+                return {**row, "phone": clean_phone, "updated": True}
+            return row
         cid = self.db.execute(
             "INSERT INTO customers (name, phone, created_at) VALUES (?, ?, ?)",
             (clean, clean_phone, utc_now_iso()),

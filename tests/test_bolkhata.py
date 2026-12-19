@@ -51,7 +51,7 @@ def test_disambiguate_confirm_commits_and_builds_wa_link(tmp_path: Path) -> None
     step3 = ledger.resolve_draft("s1", "confirm")
     assert step3["guardrail_state"] == "COMMITTED"
     assert ledger.get_customer_balance_paise(ramesh_id) == 69000
-    assert step3["whatsapp_url"].startswith("https://wa.me/919876501111?text=")
+    assert step3["whatsapp_url"].startswith("https://wa.me/919999999999?text=")
 
 
 def test_cancel_leaves_balances_untouched(tmp_path: Path) -> None:
@@ -191,5 +191,26 @@ def test_whatsapp_link_works_with_and_without_shop_name(monkeypatch):
     assert " at " not in neutral
 
     monkeypatch.setenv("SHOP_NAME", "Rao Kirana")
-    named = unquote(build_whatsapp_link("Ramesh", "9876543210", 45000))
+    named = unquote(build_whatsapp_link("Ramesh", "9999999999", 45000))
     assert "Your pending balance at Rao Kirana is ₹450." in named
+
+
+def test_add_and_update_customer_phone_flows_to_whatsapp(tmp_path) -> None:
+    ledger = Ledger(db_path=str(tmp_path / "cust.db"))
+    # Create customer without phone -> generic wa.me/?text= link
+    ledger.add_customer("Kiran", "")
+    snap1 = ledger.get_snapshot()
+    kiran1 = next(c for c in snap1["customers"] if c["name"] == "Kiran")
+    assert kiran1["whatsapp_url"].startswith("https://wa.me/?text=")
+
+    # Update existing customer phone (+91 format) -> dynamic wa.me/91<phone> link from DB
+    updated = ledger.add_customer("Kiran", "+91 77777 66666")
+    assert updated["phone"] == "7777766666"
+    assert updated.get("updated") is True
+    snap2 = ledger.get_snapshot()
+    kiran2 = next(c for c in snap2["customers"] if c["name"] == "Kiran")
+    assert kiran2["whatsapp_url"].startswith("https://wa.me/917777766666?text=")
+
+    # Reject malformed short phone numbers cleanly
+    with pytest.raises(ValueError):
+        ledger.add_customer("Kiran", "12345")
