@@ -80,6 +80,11 @@
       font-weight: 600;
       letter-spacing: -0.02em;
     }
+    .shop-name {
+      font-size: 13px;
+      color: var(--muted);
+      font-weight: 500;
+    }
 
     .top-controls {
       display: flex;
@@ -452,6 +457,7 @@
     <header class="topbar">
       <div class="brand">
         <h1 translate="no">BolKhata</h1>
+        <span id="shopName" class="shop-name" hidden></span>
       </div>
       <div class="top-controls">
         <div class="metrics">
@@ -587,6 +593,7 @@
     })());
 
     const els = {
+      shopName: document.getElementById("shopName"),
       mReceivable: document.getElementById("mReceivable"),
       mCollected: document.getElementById("mCollected"),
       mBlocked: document.getElementById("mBlocked"),
@@ -787,6 +794,12 @@
     async function loadHealth() {
       const res = await fetch("/api/health");
       const data = await res.json();
+      if (data.shop_name) {
+        els.shopName.textContent = data.shop_name;
+        els.shopName.hidden = false;
+      } else {
+        els.shopName.hidden = true;
+      }
       if (!data.sarvam_configured) {
         showNotice("Voice API key not configured. Use quick entries or type below.");
       }

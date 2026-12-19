@@ -179,3 +179,17 @@ def test_api_end_to_end(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None
     r = client.post("/api/reset")
     assert r.status_code == 200
     assert r.json()["state"]["summary"]["total_receivable_display"] == "₹2,720"
+
+
+def test_whatsapp_link_works_with_and_without_shop_name(monkeypatch):
+    from urllib.parse import unquote
+    from core.ledger import build_whatsapp_link
+
+    monkeypatch.delenv("SHOP_NAME", raising=False)
+    neutral = unquote(build_whatsapp_link("Ramesh", "9876543210", 45000))
+    assert "Your pending balance is ₹450." in neutral
+    assert " at " not in neutral
+
+    monkeypatch.setenv("SHOP_NAME", "Rao Kirana")
+    named = unquote(build_whatsapp_link("Ramesh", "9876543210", 45000))
+    assert "Your pending balance at Rao Kirana is ₹450." in named

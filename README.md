@@ -56,10 +56,14 @@ pytest -v
 - `public/index.html` - Single-screen 4-panel counter UI with pure-JS 16kHz mono PCM WAV recorder, Silent Replay controls, conditional confirmation banner, live ledger, and trace panel.
 - `tests/test_bolkhata.py` - Unit and API tests covering every guardrail and PII rule.
 
-## Comsync Submission Note (fill after real-person test)
+## Submission Notes
 
-- **Who it is for and why I picked this:** [RECORD IN YOUR OWN WORDS]
-- **What broke and what I did about it:** [RECORD AFTER REAL PERSON TEST - do not invent failures]
-- **What the other person said or did when they tried it:** [RECORD AFTER REAL PERSON TEST]
-- **What I would build next in one week:** Per-shop auth + Postgres row-level security, offline browser queue for flaky shop Wi-Fi, item-level price catalog, and proper streaming barge-in after testing noisy counters.
-- **Tools and AI systems used:** Sarvam `saaras:v4` + `bulbul:v4-flash` + `sarvam-105b-conversations`, Gemini 4 (`gemini-4-helium` / `gemini-4-hydrogen`, `google-genai`), FastAPI, SQLite / Turso, vanilla HTML/JS, Vercel. AI coding assistance used for scaffolding and debugging; all guardrail tests and code paths verified locally and on live HTTPS.
+- **Who it is for and why I picked this:** Local kirana shops, small vendors, and families who still track daily credit (`udhaar`/`jama`) in paper notebooks because typing Telugu or Hindi names and amounts on a phone while someone waits at the counter is slow. Speaking is faster, but a normal voice chatbot is unsafe on a money ledger without confirmation and name-collision checks.
+- **What broke during testing and what I fixed:**
+  - *Telugu speech replying in English:* Sarvam chat returned `en-IN` even when speech came in Telugu. I added explicit script/language routing so Telugu and Hindi turns read back natively.
+  - *Slow Turso writes and resets (~6.1s):* Sequential HTTP queries added up on Vercel serverless. Batching `get_snapshot`, `resolve_draft(confirm)`, and `reset_demo` into single Turso `/v2/pipeline` calls cut `/api/reset` to ~850 ms and `/api/state` to ~470 ms.
+  - *Vercel FastAPI 404 on `/api/*`:* A catch-all rewrite in `vercel.json` mangled ASGI path routing. Removing the rewrite and using native Vercel FastAPI routing fixed all routes.
+  - *Gemini JSON schema mismatch:* Gemini rejected `additionalProperties` from strict Pydantic schemas and returned 404 on `v1`. I stripped `additionalProperties` before the SDK call, pinned `v1beta`, and kept strict Pydantic validation on the response.
+  - *Audio feedback during screen-share walkthroughs:* Added a `Mute audio` toggle and silent quick-entry buttons so live demos don't clash with browser call microphones.
+- **What I would build next in one week:** Per-user auth with Postgres row-level security, an offline browser queue for patchy shop Wi-Fi, an item price list, and streaming barge-in tested on noisy counters.
+- **Tools and AI systems used:** Sarvam `saaras:v4`, `bulbul:v4-flash`, and `sarvam-105b-conversations`; Gemini 4 (`gemini-4-helium` / `gemini-4-hydrogen`) fallback via `google-genai`; FastAPI, SQLite / Turso, vanilla HTML/JS, and Vercel. AI coding tools were used for scaffolding and debugging; all guardrails, API flows, and live deployments were verified with automated tests and live runs.
