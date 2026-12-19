@@ -1,0 +1,347 @@
+from __future__ import annotations
+
+import json
+import os
+import re
+import time
+from typing import Any, Literal
+
+import httpx
+from pydantic import BaseModel, ConfigDict
+
+SARVAM_BASE = "https://api.sarvam.ai"
+BULBUL_SPEAKERS = {
+    "te-IN": "kavitha_te_conversation",
+    "hi-IN": "aparna_hi_customer",
+    "en-IN": "simran_en_customer",
+}
+
+
+class TurnIntent(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    action: Literal[
+        "add_credit",
+        "record_payment",
+        "check_balance",
+        "confirm",
+        "cancel",
+        "disambiguate",
+        "undo",
+        "clarify",
+    ]
+    customer_name: str | None = None
+    amount_rupees: float | None = None
+    items_note: str = ""
+    reply_language: Literal["en-IN", "hi-IN", "te-IN"] = "en-IN"
+
+
+def _detect_language(text: str, language_hint: str = "auto") -> Literal["en-IN", "hi-IN", "te-IN"]:
+    if language_hint in ("te-IN", "hi-IN", "en-IN"):
+        return language_hint  # type: ignore[return-value]
+    if any("\u0c00" <= ch <= "\u0c7f" for ch in text):
+        return "te-IN"
+    if any("\u0900" <= ch <= "\u097f" for ch in text):
+        return "hi-IN"
+    low = text.lower()
+    if any(w in low for w in ("ichadu", "avunu", "vaddu", "appu", "entha", "kavali", "ledu", "rupayalu")):
+        return "te-IN"
+    if any(w in low for w in ("udhaar", "jama", "diya", "liya", "baki", "haan", "nahi", "kitna", "rupaye")):
+        return "hi-IN"
+    return "en-IN"
+
+
+def _sarvam_headers() -> dict[str, str]:
+    key = os.getenv("SARVAM_API_KEY", "").strip()
+    if not key:
+        raise RuntimeError("SARVAM_API_KEY is not configured.")
+    return {"api-subscription-key": key}
+
+
+async def transcribe_audio(
+    audio_bytes: bytes,
+    filename: str = "audio.wav",
+    language_hint: str = "auto",
+    keyterms: list[str] | None = None,
+) -> tuple[str, str, int]:
+    """Sarvam saaras:v4 STT using official api-subscription-key header. Returns (transcript, lang_code, stt_ms)."""
+    t0 = time.perf_counter()
+    lang_code = language_hint if language_hint in ("en-IN", "hi-IN", "te-IN") else "unknown"
+    headers = _sarvam_headers()
+    mime = "audio/wav" if filename.endswith(".wav") else "audio/webm"
+    clean_terms = [k[:64] for k in (keyterms or []) if k][:50]
+
+    async def _send(include_keyterms: bool) -> httpx.Response:
+        data: dict[str, str] = {
+            "model": "saaras:v4",
+            "mode": "codemix",
+            "language_code": lang_code,
+        }
+        if include_keyterms and clean_terms:
+            data["keyterms"] = json.dumps(clean_terms, ensure_ascii=False)
+        files = {"file": (filename, audio_bytes, mime)}
+        async with httpx.AsyncClient(timeout=30.0) as client:
+            return await client.post(f"{SARVAM_BASE}/speech-to-text", headers=headers, data=data, files=files)
+
+    resp = await _send(include_keyterms=bool(clean_terms))
+    if resp.status_code == 400 and clean_terms:
+        resp = await _send(include_keyterms=False)
+    if resp.status_code == 402:
+        raise RuntimeError("Sarvam free credits exhausted (HTTP 402). Top up at dashboard.sarvam.ai.")
+    resp.raise_for_status()
+    payload = resp.json()
+    transcript = (payload.get("transcript") or "").strip()
+    detected = payload.get("language_code") or language_hint
+    if detected not in ("en-IN", "hi-IN", "te-IN"):
+        detected = _detect_language(transcript, language_hint)
+    return transcript, detected, int((time.perf_counter() - t0) * 1000)
+
+
+async def synthesize_speech(text: str, language_code: str = "en-IN") -> tuple[str | None, int]:
+    """Sarvam bulbul:v4-flash TTS. Returns (base64_wav_or_none, tts_ms)."""
+    if not os.getenv("SARVAM_API_KEY", "").strip() or not text.strip():
+        return None, 0
+    t0 = time.perf_counter()
+    lang = language_code if language_code in BULBUL_SPEAKERS else "en-IN"
+    speaker = BULBUL_SPEAKERS[lang]
+    body = {
+        "text": text[:450],
+        "target_language_code": lang,
+        "language_code": lang,
+        "model": "bulbul:v4-flash",
+        "speaker": speaker,
+        "enable_preprocessing": True,
+    }
+    try:
+        async with httpx.AsyncClient(timeout=20.0) as client:
+            resp = await client.post(
+                f"{SARVAM_BASE}/text-to-speech",
+                headers={**_sarvam_headers(), "Content-Type": "application/json"},
+                json=body,
+            )
+            if resp.status_code == 402:
+                return None, int((time.perf_counter() - t0) * 1000)
+            if resp.status_code == 400:
+                # Retry cleanly with target_language_code only for older REST schema compatibility.
+                body.pop("language_code", None)
+                resp = await client.post(
+                    f"{SARVAM_BASE}/text-to-speech",
+                    headers={**_sarvam_headers(), "Content-Type": "application/json"},
+                    json=body,
+                )
+            resp.raise_for_status()
+            audios = resp.json().get("audios") or []
+            return (audios[0] if audios else None), int((time.perf_counter() - t0) * 1000)
+    except Exception:
+        return None, int((time.perf_counter() - t0) * 1000)
+
+
+def _extract_amount(text: str) -> float | None:
+    cleaned = text.replace(",", "")
+    # Remove 10-digit Indian phone numbers before hunting for amounts so PII is never parsed as rupees.
+    cleaned = re.sub(r"(?<!\d)(?:\+91[\s-]?)?[6-9]\d{9}(?!\d)", " ", cleaned)
+    # Match explicit rupee amounts first (e.g. "₹240", "rs 500", "240 rupees").
+    m = re.search(r"(?:₹|rs\.?|inr)\s*(-?\d+(?:\.\d{1,2})?)", cleaned, re.IGNORECASE)
+    if m:
+        return float(m.group(1))
+    m = re.search(r"(-?\d+(?:\.\d{1,2})?)\s*(?:rupees?|rs\.?|rupaye|rupayalu)\b", cleaned, re.IGNORECASE)
+    if m:
+        return float(m.group(1))
+    # Ignore quantities like "2 kg" or "1 packet".
+    cleaned = re.sub(r"\b\d+(?:\.\d+)?\s*(?:kg|g|gm|l|ltr|litre|liter|packet|packets|pkt|tin|box|pcs)\b", " ", cleaned, flags=re.IGNORECASE)
+    nums = re.findall(r"-?\d+(?:\.\d{1,2})?", cleaned)
+    if nums:
+        return float(nums[-1])
+    return None
+
+
+def _extract_customer_name(text: str, customer_names: list[str]) -> str | None:
+    low = text.lower()
+    # Prefer longest known customer match first.
+    for name in sorted(customer_names, key=len, reverse=True):
+        if re.search(r"(?<!\w)" + re.escape(name.lower()) + r"(?!\w)", low):
+            # If user only said "Ramesh" and both "Ramesh" and "Ramesh Babu" exist, return "Ramesh".
+            return name
+    # Extract leading capitalized word(s) or text before action verbs.
+    cleaned = re.sub(r"(?<!\d)(?:\+91[\s-]?)?[6-9]\d{9}(?!\d)", " ", text)
+    m = re.match(
+        r"^\s*([A-Za-z][A-Za-z.\s]{1,30}?)\s+(?:took|bought|owes|paid|gave|sent|deposited|balance|baki|ko|ne|garu|ichadu|teesukunnadu|account|khata)\b",
+        cleaned,
+        re.IGNORECASE,
+    )
+    if m:
+        return m.group(1).strip().title()
+    m = re.search(r"\b(?:for|to|from)\s+([A-Za-z][A-Za-z\s]{1,25}?)(?:\s+\d|\s*$|,|\.)", cleaned, re.IGNORECASE)
+    if m:
+        return m.group(1).strip().title()
+    return None
+
+
+def _extract_note(text: str) -> str:
+    m = re.search(r"\b(?:for|took|bought)\s+([a-zA-Z0-9,\s&]+?)(?:\s+(?:put|add|on|₹|rs|for\s+\d|\d{2,})|$)", text, re.IGNORECASE)
+    if m:
+        note = m.group(1).strip(" ,.")
+        if note and not note.isdigit():
+            return note[:80]
+    return ""
+
+
+def parse_intent_fallback(
+    text: str,
+    customer_names: list[str],
+    pending_draft: dict[str, Any] | None = None,
+    language_hint: str = "auto",
+) -> TurnIntent:
+    """Deterministic multilingual parser used offline, in tests, and in Silent Replay mode."""
+    lang = _detect_language(text, language_hint)
+    low = text.strip().lower()
+
+    if any(w in low for w in ("undo", "revert", "reverse last", "pichla hatao", "venakki")):
+        return TurnIntent(action="undo", reply_language=lang)
+
+    if pending_draft:
+        if any(w in low for w in ("confirm", "yes", "ok", "okay", "save", "haan", "avunu", "sare", "correct")):
+            return TurnIntent(action="confirm", reply_language=lang)
+        if any(w in low for w in ("cancel", "no", "stop", "nahi", "vaddu", "drop", "wrong")):
+            return TurnIntent(action="cancel", reply_language=lang)
+        if pending_draft.get("reason") == "AMBIGUOUS_CUSTOMER":
+            for cand in pending_draft.get("candidates", []):
+                if cand["name"].lower() in low:
+                    return TurnIntent(
+                        action="disambiguate",
+                        customer_name=cand["name"],
+                        reply_language=lang,
+                    )
+
+    if any(w in low for w in ("balance", "baki", "kitna", "entha", "owes how much", "due")):
+        return TurnIntent(
+            action="check_balance",
+            customer_name=_extract_customer_name(text, customer_names),
+            reply_language=lang,
+        )
+
+    is_payment = any(w in low for w in ("paid", "jama", "gave", "deposited", "settled", "received", "ichadu", "diya", "bheja"))
+    is_credit = any(w in low for w in ("took", "bought", "udhaar", "credit", "khata", "bill", "balance on", "appu", "teesukunnadu", "liya", "put"))
+    amount = _extract_amount(text)
+    name = _extract_customer_name(text, customer_names)
+
+    if is_payment and (amount is not None or name):
+        return TurnIntent(
+            action="record_payment",
+            customer_name=name,
+            amount_rupees=amount,
+            items_note=_extract_note(text) or "payment",
+            reply_language=lang,
+        )
+
+    if (is_credit or (name and amount is not None)):
+        return TurnIntent(
+            action="add_credit",
+            customer_name=name,
+            amount_rupees=amount,
+            items_note=_extract_note(text),
+            reply_language=lang,
+        )
+
+    return TurnIntent(action="clarify", customer_name=name, amount_rupees=amount, reply_language=lang)
+
+
+def _build_system_prompt(customer_names: list[str], pending_draft: dict[str, Any] | None) -> str:
+    draft_txt = json.dumps(pending_draft, ensure_ascii=False) if pending_draft else "None"
+    return (
+        "You extract structured intent for BolKhata, an Indian shop credit (udhaar/jama) voice ledger.\n"
+        "Input may mix English, Hindi, or Telugu.\n"
+        f"Known customers: {', '.join(customer_names) or 'None'}\n"
+        f"Active pending draft: {draft_txt}\n"
+        "Rules:\n"
+        "- Never invent a surname. If the user says only 'Ramesh', output customer_name='Ramesh'.\n"
+        "- For credit/taking goods -> action='add_credit'. For payments received -> action='record_payment'.\n"
+        "- If active pending draft is AMBIGUOUS_CUSTOMER and user chooses one name -> action='disambiguate'.\n"
+        "- If user confirms pending draft -> action='confirm'. Cancels -> action='cancel'.\n"
+        "- Ignore phone numbers when extracting amount_rupees.\n"
+        "- Return strictly valid JSON matching the schema with no markdown fences."
+    )
+
+
+async def parse_intent(
+    text: str,
+    customer_names: list[str],
+    pending_draft: dict[str, Any] | None = None,
+    language_hint: str = "auto",
+    force_fallback: bool = False,
+) -> tuple[TurnIntent, str, int]:
+    """Returns (TurnIntent, provider_used, llm_ms)."""
+    t0 = time.perf_counter()
+    if force_fallback:
+        return (
+            parse_intent_fallback(text, customer_names, pending_draft, language_hint),
+            "deterministic_fallback",
+            int((time.perf_counter() - t0) * 1000),
+        )
+
+    prompt = _build_system_prompt(customer_names, pending_draft)
+    gemini_key = os.getenv("GEMINI_API_KEY", "").strip()
+    if gemini_key:
+        try:
+            from google import genai
+            from google.genai import types
+
+            client = genai.Client(api_key=gemini_key)
+            resp = client.models.generate_content(
+                model="gemini-flash-latest",
+                contents=f"{prompt}\n\nUser utterance: {text}",
+                config=types.GenerateContentConfig(
+                    response_mime_type="application/json",
+                    response_schema=TurnIntent,
+                    temperature=0.0,
+                ),
+            )
+            intent = TurnIntent.model_validate_json(resp.text or "{}")
+            return intent, "gemini-flash-latest", int((time.perf_counter() - t0) * 1000)
+        except Exception:
+            pass
+
+    sarvam_key = os.getenv("SARVAM_API_KEY", "").strip()
+    if sarvam_key:
+        try:
+            async with httpx.AsyncClient(timeout=15.0) as client:
+                resp = await client.post(
+                    f"{SARVAM_BASE}/v1/chat/completions",
+                    headers={**_sarvam_headers(), "Content-Type": "application/json"},
+                    json={
+                        "model": "sarvam-105b-conversations",
+                        "temperature": 0.0,
+                        "messages": [
+                            {"role": "system", "content": prompt},
+                            {"role": "user", "content": text},
+                        ],
+                    },
+                )
+                if resp.status_code == 200:
+                    content = (resp.json()["choices"][0]["message"]["content"] or "").strip()
+                    content = re.sub(r"^```(?:json)?|```$", "", content, flags=re.MULTILINE).strip()
+                    intent = TurnIntent.model_validate_json(content)
+                    return intent, "sarvam-105b-conversations", int((time.perf_counter() - t0) * 1000)
+        except Exception:
+            pass
+
+    return (
+        parse_intent_fallback(text, customer_names, pending_draft, language_hint),
+        "deterministic_fallback",
+        int((time.perf_counter() - t0) * 1000),
+    )
+
+
+def localize_reply(english_msg: str, lang: str, guardrail_state: str) -> str:
+    """Short spoken-friendly wrapper matching the caller's language without breaking exact numbers."""
+    if lang == "hi-IN":
+        if guardrail_state == "PENDING_CONFIRM":
+            return f"Kripya confirm karein: {english_msg}"
+        if guardrail_state == "BLOCKED_AMBIGUOUS_CUSTOMER":
+            return f"Naam clear nahi hai: {english_msg}"
+    if lang == "te-IN":
+        if guardrail_state == "PENDING_CONFIRM":
+            return f"Dayachesi confirm cheyandi: {english_msg}"
+        if guardrail_state == "BLOCKED_AMBIGUOUS_CUSTOMER":
+            return f"Peru clear ga ledu: {english_msg}"
+    return english_msg

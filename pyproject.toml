@@ -1,0 +1,23 @@
+[project]
+name = "bolkhata"
+version = "0.1.0"
+description = "Voice credit (udhaar/jama) ledger with fuzzy name disambiguation, 2-step commit guardrails, and DPDP PII-redacted trace logs."
+requires-python = ">=3.11"
+dependencies = [
+    "fastapi>=0.115.0",
+    "uvicorn>=0.32.0",
+    "httpx>=0.28.0",
+    "pydantic>=2.10.0",
+    "python-dotenv>=1.0.1",
+    "python-multipart>=0.0.20",
+    "google-genai>=1.0.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.3.0",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]

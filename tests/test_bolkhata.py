@@ -1,0 +1,163 @@
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from core.ledger import Ledger, redact_pii
+from core.voice import parse_intent_fallback
+
+
+def _temp_ledger(tmp_path: Path) -> Ledger:
+    return Ledger(db_path=str(tmp_path / "test_bolkhata.db"))
+
+
+def test_seeded_balances_and_totals(tmp_path: Path) -> None:
+    ledger = _temp_ledger(tmp_path)
+    snap = ledger.get_snapshot()
+    assert snap["summary"]["customer_count"] == 5
+    # 450 + 1200 + 750 + 320 = 2720
+    assert snap["summary"]["total_receivable_paise"] == 272000
+    assert snap["summary"]["total_receivable_display"] == "₹2,720"
+
+
+def test_ambiguous_customer_blocks_write_and_lists_both(tmp_path: Path) -> None:
+    ledger = _temp_ledger(tmp_path)
+    res = ledger.propose_entry("s1", "Ramesh", "udhaar", 240, "sugar")
+    assert res["guardrail_state"] == "BLOCKED_AMBIGUOUS_CUSTOMER"
+    names = [c["name"] for c in res["draft"]["candidates"]]
+    assert names == ["Ramesh", "Ramesh Babu"]
+
+    # Trying to confirm directly before disambiguation must still stay blocked.
+    blocked = ledger.resolve_draft("s1", "confirm")
+    assert blocked["guardrail_state"] == "BLOCKED_AMBIGUOUS_CUSTOMER"
+    # Balances remain unchanged.
+    snap = ledger.get_snapshot("s1")
+    assert snap["summary"]["total_receivable_paise"] == 272000
+
+
+def test_disambiguate_confirm_commits_and_builds_wa_link(tmp_path: Path) -> None:
+    ledger = _temp_ledger(tmp_path)
+    res = ledger.propose_entry("s1", "Ramesh", "udhaar", 240, "2kg sugar")
+    ramesh_id = next(c["id"] for c in res["draft"]["candidates"] if c["name"] == "Ramesh")
+
+    step2 = ledger.resolve_draft("s1", "disambiguate", chosen_customer_id=ramesh_id)
+    assert step2["guardrail_state"] == "PENDING_CONFIRM"
+    assert ledger.get_customer_balance_paise(ramesh_id) == 45000
+
+    step3 = ledger.resolve_draft("s1", "confirm")
+    assert step3["guardrail_state"] == "COMMITTED"
+    assert ledger.get_customer_balance_paise(ramesh_id) == 69000
+    assert step3["whatsapp_url"].startswith("https://wa.me/919876501111?text=")
+
+
+def test_cancel_leaves_balances_untouched(tmp_path: Path) -> None:
+    ledger = _temp_ledger(tmp_path)
+    ledger.propose_entry("s1", "Sunita Devi", "jama", 500, "cash")
+    cancelled = ledger.resolve_draft("s1", "cancel")
+    assert cancelled["guardrail_state"] == "CANCELLED"
+    assert ledger.get_pending_draft("s1") is None
+    assert ledger.get_snapshot("s1")["summary"]["total_receivable_paise"] == 272000
+
+
+@pytest.mark.parametrize("bad_amount", [0, -50, 150000, None])
+def test_invalid_amounts_are_blocked(tmp_path: Path, bad_amount: float | None) -> None:
+    ledger = _temp_ledger(tmp_path)
+    res = ledger.propose_entry("s1", "Venkatesh", "udhaar", bad_amount, "test")
+    assert res["guardrail_state"] == "BLOCKED_INVALID_AMOUNT"
+    assert ledger.get_pending_draft("s1") is None
+
+
+def test_undo_reverses_without_deleting_audit_row(tmp_path: Path) -> None:
+    ledger = _temp_ledger(tmp_path)
+    ledger.propose_entry("s1", "Venkatesh", "udhaar", 300, "dal")
+    ledger.resolve_draft("s1", "confirm")
+    venk = ledger.find_customer_matches("Venkatesh")[0]
+    assert ledger.get_customer_balance_paise(venk["id"]) == 30000
+
+    undone = ledger.undo_last_entry()
+    assert undone["reversed"] is True
+    assert ledger.get_customer_balance_paise(venk["id"]) == 0
+
+    rows = ledger.db.query("SELECT status FROM entries WHERE id = ?", (undone["entry_id"],))
+    assert rows == [{"status": "REVERSED"}]
+
+
+def test_dpdp_pii_redaction_in_traces_and_jsonl(tmp_path: Path) -> None:
+    raw = "Call 9876543210, Aadhaar 1234 5678 9012, PAN ABCDE1234F, email test@example.com"
+    masked = redact_pii(raw)
+    assert "9876543210" not in masked and "[PHONE_REDACTED]" in masked
+    assert "1234 5678 9012" not in masked and "[AADHAAR_REDACTED]" in masked
+    assert "ABCDE1234F" not in masked and "[PAN_REDACTED]" in masked
+    assert "test@example.com" not in masked and "[EMAIL_REDACTED]" in masked
+
+    ledger = _temp_ledger(tmp_path)
+    ledger.log_trace("s1", "text", raw, "en-IN", 5, {"action": "clarify"}, "CLARIFY")
+    jsonl = ledger.export_traces_jsonl().strip()
+    record = json.loads(jsonl)
+    assert "9876543210" not in record["transcript"]
+    assert "[PHONE_REDACTED]" in record["transcript"]
+
+
+def test_fallback_parser_ignores_phone_as_amount() -> None:
+    intent = parse_intent_fallback("Ramesh 9876543210 took 100", ["Ramesh", "Ramesh Babu"])
+    assert intent.action == "add_credit"
+    assert intent.amount_rupees == 100.0
+    assert intent.customer_name == "Ramesh"
+
+
+def test_api_end_to_end(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    os.environ["BOLKHATA_DB_PATH"] = str(tmp_path / "api_test.db")
+    import importlib
+    import api.index as api_mod
+
+    importlib.reload(api_mod)
+    client = TestClient(api_mod.app)
+
+    h = client.get("/api/health")
+    assert h.status_code == 200 and h.json()["ok"] is True
+
+    # 1. Ambiguous name -> blocked
+    t1 = client.post(
+        "/api/turn/text",
+        json={"text": "Ramesh took 2 kg sugar, put 240 on credit", "mode": "replay", "session_id": "t"},
+    )
+    assert t1.status_code == 200
+    assert t1.json()["guardrail_state"] == "BLOCKED_AMBIGUOUS_CUSTOMER"
+    cands = t1.json()["state"]["pending_draft"]["candidates"]
+    ramesh_id = next(c["id"] for c in cands if c["name"] == "Ramesh")
+
+    # 2. Disambiguate -> pending confirm
+    d1 = client.post(
+        "/api/draft/resolve",
+        json={"session_id": "t", "decision": "disambiguate", "chosen_customer_id": ramesh_id},
+    )
+    assert d1.status_code == 200 and d1.json()["guardrail_state"] == "PENDING_CONFIRM"
+
+    # 3. Confirm -> committed
+    d2 = client.post("/api/draft/resolve", json={"session_id": "t", "decision": "confirm"})
+    assert d2.status_code == 200
+    assert d2.json()["guardrail_state"] == "COMMITTED"
+    assert "wa.me" in d2.json()["whatsapp_url"]
+
+    # 4. Undo -> reverted
+    u = client.post("/api/undo", json={"session_id": "t"})
+    assert u.status_code == 200 and u.json()["reversed"] is True
+
+    # 5. PII masked in JSONL export
+    client.post(
+        "/api/turn/text",
+        json={"text": "Ramesh 9876543210 took 100", "mode": "replay", "session_id": "t2"},
+    )
+    export = client.get("/api/traces.jsonl")
+    assert export.status_code == 200
+    assert "9876543210" not in export.text
+    assert "[PHONE_REDACTED]" in export.text
+
+    # 6. Reset demo restores exact seeded total
+    r = client.post("/api/reset")
+    assert r.status_code == 200
+    assert r.json()["state"]["summary"]["total_receivable_display"] == "₹2,720"

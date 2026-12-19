@@ -1,0 +1,877 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>BolKhata — Voice Credit Ledger</title>
+  <style>
+    :root {
+      --bg: #fafaf8;
+      --surface: #ffffff;
+      --line: #e2e5e9;
+      --ink: #111827;
+      --muted: #52606d;
+      --teal: #0f766e;
+      --teal-soft: #eef8f6;
+      --red: #b91c1c;
+      --red-soft: #fef2f2;
+      --amber: #b45309;
+      --amber-soft: #fffbeb;
+      --amber-line: #f59e0b;
+      --radius: 8px;
+      --font: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    }
+
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: var(--font);
+      background: var(--bg);
+      color: var(--ink);
+      font-size: 14px;
+      line-height: 1.45;
+    }
+
+    .shell {
+      max-width: 1320px;
+      margin: 0 auto;
+      padding: 16px 20px 24px;
+    }
+
+    .topbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding-bottom: 12px;
+      border-bottom: 1px solid var(--line);
+      margin-bottom: 16px;
+    }
+
+    .brand {
+      display: flex;
+      align-items: baseline;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    .brand h1 {
+      margin: 0;
+      font-size: 20px;
+      font-weight: 600;
+      letter-spacing: -0.02em;
+    }
+    .badge {
+      font-size: 12px;
+      font-weight: 500;
+      padding: 4px 10px;
+      border-radius: 6px;
+      border: 1px solid var(--line);
+      background: var(--surface);
+      color: var(--muted);
+    }
+    .badge.live {
+      color: var(--teal);
+      border-color: #99f6e4;
+      background: var(--teal-soft);
+    }
+
+    .top-controls {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    .metrics {
+      display: flex;
+      gap: 16px;
+      align-items: center;
+      font-size: 13px;
+    }
+    .metric span {
+      display: block;
+      font-size: 11px;
+      color: var(--muted);
+    }
+    .metric strong {
+      font-size: 15px;
+      font-weight: 600;
+      font-variant-numeric: tabular-nums;
+    }
+    .metric strong.red { color: var(--red); }
+    .metric strong.teal { color: var(--teal); }
+    .metric strong.amber { color: var(--amber); }
+
+    select, input[type="text"], input[type="number"] {
+      font-family: inherit;
+      font-size: 13px;
+      padding: 6px 10px;
+      border: 1px solid var(--line);
+      border-radius: 6px;
+      background: var(--surface);
+      color: var(--ink);
+    }
+    select:focus, input:focus {
+      outline: 2px solid #cbd5e1;
+      outline-offset: 1px;
+    }
+
+    .grid {
+      display: grid;
+      grid-template-columns: minmax(0, 1.05fr) minmax(0, 1.25fr);
+      gap: 16px;
+      align-items: start;
+    }
+
+    .stack {
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+
+    .panel {
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: var(--radius);
+      padding: 16px;
+    }
+    .panel-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 12px;
+    }
+    .panel-head h2 {
+      margin: 0;
+      font-size: 14px;
+      font-weight: 600;
+    }
+    .muted { color: var(--muted); font-size: 12px; }
+
+    .voice-row {
+      display: flex;
+      gap: 10px;
+      align-items: center;
+      flex-wrap: wrap;
+      margin-bottom: 12px;
+    }
+    button {
+      font-family: inherit;
+      font-size: 13px;
+      font-weight: 500;
+      padding: 8px 14px;
+      border-radius: 6px;
+      border: 1px solid var(--line);
+      background: var(--surface);
+      color: var(--ink);
+      cursor: pointer;
+      transition: background-color 150ms ease-out, border-color 150ms ease-out;
+    }
+    button:hover:not(:disabled) { background: #f3f4f6; }
+    button:disabled { opacity: 0.55; cursor: not-allowed; }
+    button.primary {
+      background: var(--ink);
+      color: #ffffff;
+      border-color: var(--ink);
+    }
+    button.primary:hover:not(:disabled) { background: #1f2937; }
+    button.recording {
+      background: var(--red);
+      color: #ffffff;
+      border-color: var(--red);
+    }
+    button.teal {
+      background: var(--teal);
+      color: #ffffff;
+      border-color: var(--teal);
+    }
+    button.teal:hover:not(:disabled) { background: #115e59; }
+    button.danger-outline {
+      color: var(--red);
+      border-color: #fecaca;
+      background: var(--red-soft);
+    }
+    button.sm {
+      padding: 5px 10px;
+      font-size: 12px;
+    }
+
+    .toggle {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 12px;
+      color: var(--muted);
+      cursor: pointer;
+    }
+
+    .replays {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-bottom: 12px;
+    }
+    .text-form {
+      display: flex;
+      gap: 8px;
+    }
+    .text-form input { flex: 1; }
+
+    .banner {
+      border: 1px solid var(--amber-line);
+      background: var(--amber-soft);
+      border-radius: var(--radius);
+      padding: 12px 14px;
+    }
+    .banner-title {
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--amber);
+      margin-bottom: 6px;
+    }
+    .banner-msg {
+      margin: 0 0 10px;
+      font-size: 13px;
+      color: var(--ink);
+    }
+    .banner-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+    }
+
+    .notice {
+      margin-top: 10px;
+      padding: 8px 10px;
+      border-radius: 6px;
+      font-size: 12px;
+      border: 1px solid var(--line);
+      background: var(--bg);
+      color: var(--ink);
+    }
+    .notice.error {
+      border-color: #fecaca;
+      background: var(--red-soft);
+      color: var(--red);
+    }
+    .notice a { color: var(--teal); font-weight: 600; text-decoration: none; }
+
+    .transcript {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      max-height: 220px;
+      overflow-y: auto;
+    }
+    .turn {
+      border: 1px solid var(--line);
+      border-radius: 6px;
+      padding: 8px 10px;
+      font-size: 13px;
+      background: var(--bg);
+    }
+    .turn .meta {
+      display: flex;
+      justify-content: space-between;
+      font-size: 11px;
+      color: var(--muted);
+      margin-bottom: 2px;
+    }
+    .turn.agent {
+      background: var(--surface);
+    }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 13px;
+    }
+    th {
+      text-align: left;
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--muted);
+      padding: 6px 8px;
+      border-bottom: 1px solid var(--line);
+    }
+    td {
+      padding: 8px;
+      border-bottom: 1px solid var(--line);
+      vertical-align: middle;
+    }
+    tr:last-child td { border-bottom: none; }
+    .num {
+      text-align: right;
+      font-variant-numeric: tabular-nums;
+      font-weight: 600;
+    }
+    .num.due { color: var(--red); }
+    .num.clear { color: var(--teal); }
+    .wa-link {
+      display: inline-block;
+      font-size: 12px;
+      font-weight: 500;
+      color: var(--teal);
+      text-decoration: none;
+      padding: 4px 8px;
+      border: 1px solid #99f6e4;
+      border-radius: 6px;
+      background: var(--teal-soft);
+      white-space: nowrap;
+    }
+    .wa-link:hover { background: #ccfbf1; }
+
+    .add-row {
+      display: flex;
+      gap: 8px;
+      margin-top: 12px;
+      flex-wrap: wrap;
+    }
+    .add-row input[name="name"] { flex: 1.4; min-width: 140px; }
+    .add-row input[name="phone"] { flex: 1; min-width: 120px; }
+
+    .trace-list {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      max-height: 230px;
+      overflow-y: auto;
+      font-family: var(--mono);
+      font-size: 12px;
+    }
+    .trace-row {
+      border: 1px solid var(--line);
+      border-radius: 6px;
+      padding: 8px 10px;
+      background: var(--bg);
+    }
+    .trace-top {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+      margin-bottom: 4px;
+    }
+    .state-tag {
+      font-size: 11px;
+      font-weight: 600;
+      padding: 2px 6px;
+      border-radius: 4px;
+      border: 1px solid var(--line);
+      background: var(--surface);
+    }
+    .state-tag.blocked {
+      color: var(--amber);
+      border-color: var(--amber-line);
+      background: var(--amber-soft);
+    }
+    .state-tag.committed {
+      color: var(--teal);
+      border-color: #99f6e4;
+      background: var(--teal-soft);
+    }
+    .state-tag.err {
+      color: var(--red);
+      border-color: #fecaca;
+      background: var(--red-soft);
+    }
+    .trace-text {
+      color: var(--ink);
+      word-break: break-word;
+    }
+    .trace-lat {
+      color: var(--muted);
+      font-size: 11px;
+      margin-top: 2px;
+    }
+
+    @media (max-width: 920px) {
+      .grid { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body>
+  <div class="shell">
+    <header class="topbar">
+      <div class="brand">
+        <h1>BolKhata</h1>
+        <span id="modeBadge" class="badge">Loading</span>
+        <span id="dbBadge" class="badge">SQLite</span>
+      </div>
+      <div class="top-controls">
+        <div class="metrics">
+          <div class="metric"><span>Receivable</span><strong id="mReceivable" class="red">₹0</strong></div>
+          <div class="metric"><span>Collected today</span><strong id="mCollected" class="teal">₹0</strong></div>
+          <div class="metric"><span>Blocked writes</span><strong id="mBlocked" class="amber">0</strong></div>
+        </div>
+        <select id="langSelect" aria-label="Language">
+          <option value="auto">Auto (TE / HI / EN)</option>
+          <option value="te-IN">Telugu + English</option>
+          <option value="hi-IN">Hindi + English</option>
+          <option value="en-IN">English</option>
+        </select>
+      </div>
+    </header>
+
+    <main class="grid">
+      <section class="stack">
+        <div class="panel">
+          <div class="panel-head">
+            <h2>Voice Counter</h2>
+            <label class="toggle">
+              <input type="checkbox" id="silentToggle" checked />
+              Silent mode (no speaker output)
+            </label>
+          </div>
+
+          <div class="voice-row">
+            <button id="micBtn" class="primary" type="button">Tap to speak</button>
+            <span id="micStatus" class="muted">Records 16kHz mono WAV. Uncheck silent mode for spoken reply.</span>
+          </div>
+          <audio id="replyAudio" controls style="display:none; width:100%; margin-bottom:12px;"></audio>
+
+          <div class="replays">
+            <button class="sm" type="button" data-replay="Ramesh took 2 kg sugar, put 240 on credit">1. Ambiguous: Ramesh ₹240</button>
+            <button class="sm" type="button" data-replay="Lakshmi Narayana took oil tin for 2400">2. Read-back: Lakshmi ₹2,400</button>
+            <button class="sm" type="button" data-replay="Sunita Devi paid 500 cash">3. Payment: Sunita ₹500</button>
+          </div>
+
+          <form id="textForm" class="text-form">
+            <input type="text" id="textInput" placeholder="Or type a turn: Ramesh 9876543210 took 100" />
+            <button type="submit">Send</button>
+          </form>
+
+          <div id="statusNotice" class="notice" style="display:none;"></div>
+        </div>
+
+        <div id="guardrailBanner" class="banner" style="display:none;">
+          <div id="bannerTitle" class="banner-title">Pending confirmation</div>
+          <p id="bannerMsg" class="banner-msg"></p>
+          <div id="bannerActions" class="banner-actions"></div>
+        </div>
+
+        <div class="panel">
+          <div class="panel-head">
+            <h2>Conversation</h2>
+            <span class="muted" id="turnHint">No ledger row changes without confirmation</span>
+          </div>
+          <div id="transcriptBox" class="transcript">
+            <div class="muted">Tap a replay button, speak, or type a turn to start.</div>
+          </div>
+        </div>
+      </section>
+
+      <section class="stack">
+        <div class="panel">
+          <div class="panel-head">
+            <h2>Khata Balances</h2>
+            <div style="display:flex; gap:8px;">
+              <button id="undoBtn" class="sm" type="button">Undo last</button>
+              <button id="resetBtn" class="sm" type="button">Reset demo</button>
+            </div>
+          </div>
+          <table>
+            <thead>
+              <tr>
+                <th>Customer</th>
+                <th>Last entry</th>
+                <th style="text-align:right;">Balance</th>
+                <th style="text-align:right;">Reminder</th>
+              </tr>
+            </thead>
+            <tbody id="ledgerBody"></tbody>
+          </table>
+
+          <form id="addCustForm" class="add-row">
+            <input type="text" name="name" placeholder="Add customer name" required />
+            <input type="text" name="phone" placeholder="10-digit phone (optional)" />
+            <button class="sm" type="submit">Add customer</button>
+          </form>
+        </div>
+
+        <div class="panel">
+          <div class="panel-head">
+            <h2>Trace &amp; Guardrail Log</h2>
+            <a href="/api/traces.jsonl" class="muted" style="text-decoration:underline;">Download JSONL</a>
+          </div>
+          <div id="traceBox" class="trace-list">
+            <div class="muted">Traces log latency, keyterms count, guardrail state, and PII-redacted text.</div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script>
+    const sessionId = "demo-" + (sessionStorage.getItem("bk_sid") || (() => {
+      const id = Math.random().toString(36).slice(2, 10);
+      sessionStorage.setItem("bk_sid", id);
+      return id;
+    })());
+
+    const els = {
+      modeBadge: document.getElementById("modeBadge"),
+      dbBadge: document.getElementById("dbBadge"),
+      mReceivable: document.getElementById("mReceivable"),
+      mCollected: document.getElementById("mCollected"),
+      mBlocked: document.getElementById("mBlocked"),
+      langSelect: document.getElementById("langSelect"),
+      silentToggle: document.getElementById("silentToggle"),
+      micBtn: document.getElementById("micBtn"),
+      micStatus: document.getElementById("micStatus"),
+      replyAudio: document.getElementById("replyAudio"),
+      textForm: document.getElementById("textForm"),
+      textInput: document.getElementById("textInput"),
+      statusNotice: document.getElementById("statusNotice"),
+      banner: document.getElementById("guardrailBanner"),
+      bannerTitle: document.getElementById("bannerTitle"),
+      bannerMsg: document.getElementById("bannerMsg"),
+      bannerActions: document.getElementById("bannerActions"),
+      transcriptBox: document.getElementById("transcriptBox"),
+      ledgerBody: document.getElementById("ledgerBody"),
+      traceBox: document.getElementById("traceBox"),
+      undoBtn: document.getElementById("undoBtn"),
+      resetBtn: document.getElementById("resetBtn"),
+      addCustForm: document.getElementById("addCustForm"),
+    };
+
+    const messages = [];
+    let audioCtx = null;
+    let mediaStream = null;
+    let scriptNode = null;
+    let pcmChunks = [];
+    let recording = false;
+
+    function esc(s) {
+      const d = document.createElement("div");
+      d.textContent = s == null ? "" : String(s);
+      return d.innerHTML;
+    }
+
+    function showNotice(html, isError = false) {
+      els.statusNotice.style.display = "block";
+      els.statusNotice.className = "notice" + (isError ? " error" : "");
+      els.statusNotice.innerHTML = html;
+    }
+
+    function pushMessage(role, text, meta) {
+      messages.unshift({ role, text, meta });
+      if (messages.length > 8) messages.pop();
+      els.transcriptBox.innerHTML = messages.map(m =>
+        `<div class="turn ${m.role === "agent" ? "agent" : ""}">
+          <div class="meta"><span>${m.role === "agent" ? "BolKhata" : "You"}</span><span>${esc(m.meta || "")}</span></div>
+          <div>${esc(m.text)}</div>
+        </div>`
+      ).join("");
+    }
+
+    function playBase64Audio(b64) {
+      if (!b64 || els.silentToggle.checked) return;
+      els.replyAudio.src = "data:audio/wav;base64," + b64;
+      els.replyAudio.style.display = "block";
+      els.replyAudio.play().catch(() => {});
+    }
+
+    function renderBanner(draft) {
+      if (!draft) {
+        els.banner.style.display = "none";
+        return;
+      }
+      els.banner.style.display = "block";
+      els.bannerActions.innerHTML = "";
+      const kindLabel = draft.kind === "udhaar" ? "Udhaar (credit)" : "Jama (payment)";
+
+      if (draft.reason === "AMBIGUOUS_CUSTOMER" && draft.candidates && draft.candidates.length) {
+        els.bannerTitle.textContent = "Write blocked: multiple matching names";
+        els.bannerMsg.textContent = `${draft.amount_display} ${kindLabel} matched more than one customer. Pick the exact account:`;
+        draft.candidates.forEach(c => {
+          const btn = document.createElement("button");
+          btn.className = "primary sm";
+          btn.textContent = `${c.name} (${c.balance_display})`;
+          btn.onclick = () => resolveDraft("disambiguate", c.id);
+          els.bannerActions.appendChild(btn);
+        });
+      } else {
+        els.bannerTitle.textContent = draft.reason === "NEW_CUSTOMER_CONFIRM"
+          ? "Confirm new customer entry"
+          : "Confirm before saving";
+        const noteText = draft.note ? ` · ${draft.note}` : "";
+        els.bannerMsg.textContent = `${draft.customer_name} · ${kindLabel} · ${draft.amount_display}${noteText}`;
+
+        const confirmBtn = document.createElement("button");
+        confirmBtn.className = "teal sm";
+        confirmBtn.textContent = "Confirm & save";
+        confirmBtn.onclick = () => resolveDraft("confirm");
+        els.bannerActions.appendChild(confirmBtn);
+      }
+
+      const cancelBtn = document.createElement("button");
+      cancelBtn.className = "danger-outline sm";
+      cancelBtn.textContent = "Cancel";
+      cancelBtn.onclick = () => resolveDraft("cancel");
+      els.bannerActions.appendChild(cancelBtn);
+    }
+
+    function renderState(state) {
+      if (!state) return;
+      els.dbBadge.textContent = state.db_backend === "turso" ? "Turso HTTP DB" : "SQLite";
+      els.mReceivable.textContent = state.summary.total_receivable_display;
+      els.mCollected.textContent = state.summary.collected_today_display;
+      els.mBlocked.textContent = String(state.summary.blocked_writes);
+
+      els.ledgerBody.innerHTML = state.customers.map(c => {
+        const last = c.last_entry
+          ? `${c.last_entry.kind} ${c.last_entry.amount_display}${c.last_entry.status === "REVERSED" ? " (rev)" : ""}`
+          : "None";
+        const balCls = c.balance_paise > 0 ? "due" : "clear";
+        return `<tr>
+          <td><strong>${esc(c.name)}</strong><br><span class="muted">${esc(c.phone_masked)}</span></td>
+          <td class="muted">${esc(last)}</td>
+          <td class="num ${balCls}">${esc(c.balance_display)}</td>
+          <td style="text-align:right;"><a class="wa-link" target="_blank" rel="noopener" href="${esc(c.whatsapp_url)}">WhatsApp</a></td>
+        </tr>`;
+      }).join("");
+
+      renderBanner(state.pending_draft);
+
+      if (state.traces && state.traces.length) {
+        els.traceBox.innerHTML = state.traces.map(t => {
+          const st = t.guardrail_state || "";
+          const cls = st.startsWith("BLOCKED_") || st.startsWith("PENDING_")
+            ? "blocked"
+            : st === "COMMITTED"
+              ? "committed"
+              : st.startsWith("ERROR_")
+                ? "err"
+                : "";
+          return `<div class="trace-row">
+            <div class="trace-top">
+              <span class="state-tag ${cls}">${esc(st)}</span>
+              <span class="muted">${esc(t.mode)} · ${esc(t.language)} · keyterms:${t.keyterms_count}</span>
+            </div>
+            <div class="trace-text">${esc(t.redacted_transcript)}</div>
+            <div class="trace-lat">STT ${t.stt_ms}ms | LLM ${t.llm_ms}ms | TTS ${t.tts_ms}ms${t.error ? " | " + esc(t.error) : ""}</div>
+          </div>`;
+        }).join("");
+      } else {
+        els.traceBox.innerHTML = '<div class="muted">Traces log latency, keyterms count, guardrail state, and PII-redacted text.</div>';
+      }
+    }
+
+    async function loadHealth() {
+      const res = await fetch("/api/health");
+      const data = await res.json();
+      els.modeBadge.textContent = data.mode_label;
+      if (data.sarvam_configured) {
+        els.modeBadge.className = "badge live";
+      }
+    }
+
+    async function loadState() {
+      const res = await fetch(`/api/state?session_id=${encodeURIComponent(sessionId)}`);
+      renderState(await res.json());
+    }
+
+    async function sendTextTurn(text, mode = "text") {
+      try {
+        els.statusNotice.style.display = "none";
+        const res = await fetch("/api/turn/text", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            text,
+            mode,
+            session_id: sessionId,
+            language_hint: els.langSelect.value,
+            silent: els.silentToggle.checked,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          showNotice(esc(data.detail || "Request failed"), true);
+          return;
+        }
+        pushMessage("user", data.transcript, `${mode} · ${data.language}`);
+        pushMessage("agent", data.reply_text, data.guardrail_state);
+        playBase64Audio(data.audio_base64);
+        renderState(data.state);
+        if (data.whatsapp_url) {
+          showNotice(`Saved. <a target="_blank" rel="noopener" href="${esc(data.whatsapp_url)}">Open WhatsApp receipt</a>`);
+        }
+      } catch (err) {
+        showNotice("Network error: " + esc(err.message), true);
+      }
+    }
+
+    async function resolveDraft(decision, chosenCustomerId = null) {
+      const res = await fetch("/api/draft/resolve", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          session_id: sessionId,
+          decision,
+          chosen_customer_id: chosenCustomerId,
+          silent: els.silentToggle.checked,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        showNotice(esc(data.detail || "Could not update draft"), true);
+        return;
+      }
+      pushMessage("agent", data.reply_text, data.guardrail_state);
+      playBase64Audio(data.audio_base64);
+      renderState(data.state);
+      if (data.whatsapp_url) {
+        showNotice(`Saved. <a target="_blank" rel="noopener" href="${esc(data.whatsapp_url)}">Open WhatsApp receipt</a>`);
+      }
+    }
+
+    function encodeWav16k(floatChunks, inputRate) {
+      const total = floatChunks.reduce((sum, c) => sum + c.length, 0);
+      const merged = new Float32Array(total);
+      let off = 0;
+      for (const c of floatChunks) { merged.set(c, off); off += c.length; }
+
+      const targetRate = 16000;
+      const ratio = inputRate / targetRate;
+      const outLen = Math.max(1, Math.floor(merged.length / ratio));
+      const pcm = new Int16Array(outLen);
+      for (let i = 0; i < outLen; i++) {
+        const idx = Math.floor(i * ratio);
+        const s = Math.max(-1, Math.min(1, merged[idx] || 0));
+        pcm[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
+      }
+
+      const buf = new ArrayBuffer(44 + pcm.length * 2);
+      const view = new DataView(buf);
+      const writeStr = (o, str) => { for (let i = 0; i < str.length; i++) view.setUint8(o + i, str.charCodeAt(i)); };
+      writeStr(0, "RIFF");
+      view.setUint32(4, 36 + pcm.length * 2, true);
+      writeStr(8, "WAVE");
+      writeStr(12, "fmt ");
+      view.setUint32(16, 16, true);
+      view.setUint16(20, 1, true);
+      view.setUint16(22, 1, true);
+      view.setUint32(24, targetRate, true);
+      view.setUint32(28, targetRate * 2, true);
+      view.setUint16(32, 2, true);
+      view.setUint16(34, 16, true);
+      writeStr(36, "data");
+      view.setUint32(40, pcm.length * 2, true);
+      for (let i = 0; i < pcm.length; i++) view.setInt16(44 + i * 2, pcm[i], true);
+      return new Blob([buf], { type: "audio/wav" });
+    }
+
+    async function toggleMic() {
+      if (recording) {
+        recording = false;
+        els.micBtn.className = "primary";
+        els.micBtn.textContent = "Tap to speak";
+        els.micStatus.textContent = "Uploading audio...";
+        if (scriptNode) scriptNode.disconnect();
+        const rate = audioCtx ? audioCtx.sampleRate : 48000;
+        if (mediaStream) mediaStream.getTracks().forEach(t => t.stop());
+        if (audioCtx) await audioCtx.close();
+
+        const wavBlob = encodeWav16k(pcmChunks, rate);
+        const fd = new FormData();
+        fd.append("audio", wavBlob, "turn.wav");
+        fd.append("language_hint", els.langSelect.value);
+        fd.append("session_id", sessionId);
+        fd.append("silent", String(els.silentToggle.checked));
+
+        const res = await fetch("/api/turn/audio", { method: "POST", body: fd });
+        const data = await res.json();
+        if (!res.ok) {
+          showNotice(esc(data.detail || "Audio turn failed"), true);
+          els.micStatus.textContent = "Ready.";
+          await loadState();
+          return;
+        }
+        pushMessage("user", data.transcript, `audio · ${data.language}`);
+        pushMessage("agent", data.reply_text, data.guardrail_state);
+        playBase64Audio(data.audio_base64);
+        renderState(data.state);
+        els.micStatus.textContent = `Done (STT ${data.trace.stt_ms}ms, LLM ${data.trace.llm_ms}ms).`;
+        return;
+      }
+
+      try {
+        pcmChunks = [];
+        mediaStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        const source = audioCtx.createMediaStreamSource(mediaStream);
+        scriptNode = audioCtx.createScriptProcessor(4096, 1, 1);
+        scriptNode.onaudioprocess = (e) => {
+          if (recording) pcmChunks.push(new Float32Array(e.inputBuffer.getChannelData(0)));
+        };
+        source.connect(scriptNode);
+        scriptNode.connect(audioCtx.destination);
+        recording = true;
+        els.micBtn.className = "recording";
+        els.micBtn.textContent = "Stop & send";
+        els.micStatus.textContent = "Listening... speak clearly, then click Stop & send.";
+      } catch (err) {
+        showNotice("Mic unavailable (requires HTTPS or localhost). Use Silent Replay below. " + esc(err.message), true);
+      }
+    }
+
+    els.micBtn.onclick = toggleMic;
+    document.querySelectorAll("[data-replay]").forEach(btn => {
+      btn.onclick = () => sendTextTurn(btn.getAttribute("data-replay"), "replay");
+    });
+    els.textForm.onsubmit = (e) => {
+      e.preventDefault();
+      const val = els.textInput.value.trim();
+      if (!val) return;
+      els.textInput.value = "";
+      sendTextTurn(val, "text");
+    };
+    els.undoBtn.onclick = async () => {
+      const res = await fetch("/api/undo", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ session_id: sessionId }),
+      });
+      const data = await res.json();
+      showNotice(esc(data.message));
+      renderState(data.state);
+    };
+    els.resetBtn.onclick = async () => {
+      const res = await fetch("/api/reset", { method: "POST" });
+      const data = await res.json();
+      messages.length = 0;
+      els.transcriptBox.innerHTML = '<div class="muted">Demo reset. Ready for a new turn.</div>';
+      els.statusNotice.style.display = "none";
+      renderState(data.state);
+    };
+    els.addCustForm.onsubmit = async (e) => {
+      e.preventDefault();
+      const name = els.addCustForm.name.value.trim();
+      const phone = els.addCustForm.phone.value.trim();
+      if (!name) return;
+      const res = await fetch("/api/customers", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name, phone }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        showNotice(esc(data.detail || "Could not add customer"), true);
+        return;
+      }
+      els.addCustForm.reset();
+      showNotice(`Added ${esc(data.customer.name)}.`);
+      renderState(data.state);
+    };
+
+    loadHealth();
+    loadState();
+  </script>
+</body>
+</html>
