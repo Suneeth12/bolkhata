@@ -13,15 +13,15 @@ A normal voice chat app can transcribe speech, but it cannot safely own a money 
 - **2-step commit state machine:** `propose_entry` only creates a pending draft. Nothing is written to `entries` until `resolve_draft("confirm")` runs after read-back.
 - **Immutable undo:** Reversing the last entry marks it `REVERSED` instead of deleting the audit row.
 - **DPDP-safe PII redaction:** Phone numbers, Aadhaar-like numbers, PAN, and emails are masked before trace storage and JSONL export.
-- **Zero-key Silent Replay mode:** Includes 3 one-click replay buttons and a Silent mode toggle so the demo works cleanly during a Chrome screen-share interview without mic conflicts.
+- **Zero-key quick replay & mute controls:** Includes 3 one-click quick-entry buttons and a `Mute audio` toggle so you can test or walk through the app cleanly without mic or speaker conflicts.
 
 ## Stack ($0, no credit card required)
 
-- **STT:** Sarvam `saaras:v4` (₹100 free non-expiring credits, `codemix` mode, dynamic customer `keyterms`)
-- **TTS:** Sarvam `bulbul:v4-flash` (natural Telugu, Hindi, and Indian English voices)
-- **Intent parser:** Sarvam `sarvam-105b-conversations` (~320ms, ₹0.004/turn), with Gemini 4 (`gemini-4-helium` -> `gemini-4-hydrogen` -> `gemini-3.5-flash-lite`, $0 free tier) fallback and deterministic offline parser
+- **STT:** Sarvam `saaras:v4` (free credits, `codemix` mode, dynamic customer `keyterms`)
+- **TTS:** Sarvam `bulbul:v4-flash` (Telugu, Hindi, and Indian English voices)
+- **Intent parser:** Sarvam `sarvam-105b-conversations` (~320 ms locally), with Gemini 4 (`gemini-4-helium` -> `gemini-4-hydrogen` -> `gemini-3.5-flash-lite`) fallback and deterministic offline parser
 - **DB:** Local SQLite (`bolkhata.db`) or optional Turso HTTP SQLite (`TURSO_DATABASE_URL` + `TURSO_AUTH_TOKEN`)
-- **Backend / UI:** FastAPI (`api/index.py`, `core/ledger.py`, `core/voice.py`) + single vanilla HTML/JS file (`public/index.html`)
+- **Backend / UI:** FastAPI (`api/index.py`, `core/db.py`, `core/ledger.py`, `core/voice.py`) + single vanilla HTML/JS file (`public/index.html`)
 - **Hosting:** Direct GitHub to Vercel Hobby (free HTTPS, no credit card)
 
 ## Run locally
