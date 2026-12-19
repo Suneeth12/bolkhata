@@ -1,5 +1,8 @@
 # BolKhata
 
+**Live Demo:** https://bolkhata-teal.vercel.app  
+**Repository:** https://github.com/Suneeth12/bolkhata
+
 Voice credit (udhaar/jama) ledger for local shops and families. Speak naturally in Telugu, Hindi, or English to record credit, log payments, check balances, and generate a ready-to-send WhatsApp reminder.
 
 ## Why this is not a ChatGPT/Gemini wrapper
