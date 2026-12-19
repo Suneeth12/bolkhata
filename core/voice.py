@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import re
@@ -253,13 +254,17 @@ def _build_system_prompt(customer_names: list[str], pending_draft: dict[str, Any
         "Input may mix English, Hindi, or Telugu.\n"
         f"Known customers: {', '.join(customer_names) or 'None'}\n"
         f"Active pending draft: {draft_txt}\n"
+        "Return strictly ONE JSON object with ONLY these exact keys:\n"
+        '{"action": "add_credit|record_payment|check_balance|confirm|cancel|disambiguate|undo|clarify", '
+        '"customer_name": string|null, "amount_rupees": number|null, "items_note": string, "reply_language": "en-IN|hi-IN|te-IN"}\n'
         "Rules:\n"
+        "- Convert spoken number words (like 'two hundred and forty') to numeric amount_rupees (240).\n"
         "- Never invent a surname. If the user says only 'Ramesh', output customer_name='Ramesh'.\n"
         "- For credit/taking goods -> action='add_credit'. For payments received -> action='record_payment'.\n"
         "- If active pending draft is AMBIGUOUS_CUSTOMER and user chooses one name -> action='disambiguate'.\n"
         "- If user confirms pending draft -> action='confirm'. Cancels -> action='cancel'.\n"
         "- Ignore phone numbers when extracting amount_rupees.\n"
-        "- Return strictly valid JSON matching the schema with no markdown fences."
+        "- No extra keys, no markdown fences, no commentary."
     )
 
 
@@ -270,7 +275,7 @@ async def parse_intent(
     language_hint: str = "auto",
     force_fallback: bool = False,
 ) -> tuple[TurnIntent, str, int]:
-    """Returns (TurnIntent, provider_used, llm_ms)."""
+    """Returns (TurnIntent, provider_used, llm_ms). Prefers sarvam-105b-conversations (~400ms) for voice latency."""
     t0 = time.perf_counter()
     if force_fallback:
         return (
@@ -280,33 +285,12 @@ async def parse_intent(
         )
 
     prompt = _build_system_prompt(customer_names, pending_draft)
-    gemini_key = os.getenv("GEMINI_API_KEY", "").strip()
-    if gemini_key:
-        try:
-            from google import genai
-            from google.genai import types
 
-            schema = TurnIntent.model_json_schema()
-            schema.pop("additionalProperties", None)
-            client = genai.Client(api_key=gemini_key, http_options={"api_version": "v1beta"})
-            resp = client.models.generate_content(
-                model="gemini-flash-latest",
-                contents=f"{prompt}\n\nUser utterance: {text}",
-                config=types.GenerateContentConfig(
-                    response_mime_type="application/json",
-                    response_schema=schema,
-                    temperature=0.0,
-                ),
-            )
-            intent = TurnIntent.model_validate_json(resp.text or "{}")
-            return intent, "gemini-flash-latest", int((time.perf_counter() - t0) * 1000)
-        except Exception:
-            pass
-
+    # Primary: sarvam-105b-conversations (reasoning off, built for real-time voice agents).
     sarvam_key = os.getenv("SARVAM_API_KEY", "").strip()
     if sarvam_key:
         try:
-            async with httpx.AsyncClient(timeout=15.0) as client:
+            async with httpx.AsyncClient(timeout=10.0) as client:
                 resp = await client.post(
                     f"{SARVAM_BASE}/v1/chat/completions",
                     headers={**_sarvam_headers(), "Content-Type": "application/json"},
@@ -324,6 +308,33 @@ async def parse_intent(
                     content = re.sub(r"^```(?:json)?|```$", "", content, flags=re.MULTILINE).strip()
                     intent = TurnIntent.model_validate_json(content)
                     return intent, "sarvam-105b-conversations", int((time.perf_counter() - t0) * 1000)
+        except Exception:
+            pass
+
+    # Secondary: gemini-flash-latest on v1beta with strict schema validation.
+    gemini_key = os.getenv("GEMINI_API_KEY", "").strip()
+    if gemini_key:
+        try:
+            from google import genai
+            from google.genai import types
+
+            schema = TurnIntent.model_json_schema()
+            schema.pop("additionalProperties", None)
+            client = genai.Client(api_key=gemini_key, http_options={"api_version": "v1beta"})
+            resp = await asyncio.wait_for(
+                client.aio.models.generate_content(
+                    model="gemini-flash-latest",
+                    contents=f"{prompt}\n\nUser utterance: {text}",
+                    config=types.GenerateContentConfig(
+                        response_mime_type="application/json",
+                        response_schema=schema,
+                        temperature=0.0,
+                    ),
+                ),
+                timeout=10.0,
+            )
+            intent = TurnIntent.model_validate_json(resp.text or "{}")
+            return intent, "gemini-flash-latest", int((time.perf_counter() - t0) * 1000)
         except Exception:
             pass
 
