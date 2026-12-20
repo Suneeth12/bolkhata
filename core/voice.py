@@ -124,7 +124,7 @@ async def transcribe_audio(
     if resp.status_code == 400 and clean_terms:
         resp = await _send(include_keyterms=False)
     if resp.status_code == 402:
-        raise RuntimeError("Sarvam free credits exhausted (HTTP 402). Top up at dashboard.sarvam.ai.")
+        raise RuntimeError("Sarvam API quota exhausted (HTTP 402). Check your account at dashboard.sarvam.ai.")
     resp.raise_for_status()
     payload = resp.json()
     transcript = (payload.get("transcript") or "").strip()
@@ -224,7 +224,7 @@ def parse_intent_fallback(
     pending_draft: dict[str, Any] | None = None,
     language_hint: str = "auto",
 ) -> TurnIntent:
-    """Deterministic multilingual parser used offline, in tests, and in Silent Replay mode."""
+    """Deterministic multilingual parser used offline, in tests, and in quick-entry replay mode."""
     lang = _detect_language(text, language_hint)
     low = text.strip().lower()
 
@@ -391,7 +391,7 @@ def _fast_path_intent(
     pending_draft: dict[str, Any] | None,
     language_hint: str,
 ) -> TurnIntent | None:
-    """0ms deterministic fast-path for unambiguous short replies (skips LLM call & saves credits)."""
+    """0ms deterministic fast-path for unambiguous short replies (skips LLM call)."""
     clean = re.sub(r"[.!?,।]+$", "", text.strip()).strip().lower()
     if not clean or len(clean) > 32:
         return None

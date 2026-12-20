@@ -11,6 +11,3 @@ __pycache__/
 .pytest_cache/
 .vercel/
 traces.jsonl
-
-.vercel
-.env*

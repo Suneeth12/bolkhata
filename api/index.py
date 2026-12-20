@@ -350,7 +350,7 @@ async def turn_audio(
     if not os.getenv("SARVAM_API_KEY", "").strip():
         raise HTTPException(
             status_code=503,
-            detail="SARVAM_API_KEY is not set on this server. Add it in .env or use the Silent Replay / text controls.",
+            detail="SARVAM_API_KEY is not configured on this server. Use the quick-entry or text controls.",
         )
     # Batch turn-cap check, customer keyterms, and pending draft into 1 Turso round-trip.
     today_prefix = datetime.now(timezone.utc).strftime("%Y-%m-%d")
@@ -365,7 +365,7 @@ async def turn_audio(
     if used >= DAILY_LIVE_TURN_CAP:
         raise HTTPException(
             status_code=429,
-            detail=f"Daily live voice cap reached ({DAILY_LIVE_TURN_CAP} turns) to protect free credits. Use text or Silent Replay.",
+            detail=f"Daily live voice limit reached ({DAILY_LIVE_TURN_CAP} turns). Use text or quick entries.",
         )
     raw = await audio.read()
     if not raw:
