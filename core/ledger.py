@@ -269,6 +269,35 @@ class Ledger:
             return self._format_draft_row(rows[0], customers_by_id={})
         return self._format_draft_row(rows[0])
 
+    def _upsert_draft(
+        self,
+        session_id: str,
+        customer_id: int | None,
+        customer_name: str,
+        candidate_ids: list[int],
+        kind: str,
+        amount_paise: int,
+        note: str,
+        reason: str,
+        now: str,
+    ) -> None:
+        self.db.execute(
+            """
+            INSERT INTO pending_drafts (session_id, customer_id, customer_name, candidate_ids_json, kind, amount_paise, note, reason, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(session_id) DO UPDATE SET
+                customer_id=excluded.customer_id,
+                customer_name=excluded.customer_name,
+                candidate_ids_json=excluded.candidate_ids_json,
+                kind=excluded.kind,
+                amount_paise=excluded.amount_paise,
+                note=excluded.note,
+                reason=excluded.reason,
+                created_at=excluded.created_at
+            """,
+            (session_id, customer_id, customer_name, json.dumps(candidate_ids), kind, amount_paise, note, reason, now),
+        )
+
     def propose_entry(
         self,
         session_id: str,
@@ -294,23 +323,7 @@ class Ledger:
         amt_str = format_rupees(amount_paise)
 
         if len(matches) >= 2:
-            cand_ids = [m["id"] for m in matches]
-            self.db.execute(
-                """
-                INSERT INTO pending_drafts (session_id, customer_id, customer_name, candidate_ids_json, kind, amount_paise, note, reason, created_at)
-                VALUES (?, NULL, ?, ?, ?, ?, ?, 'AMBIGUOUS_CUSTOMER', ?)
-                ON CONFLICT(session_id) DO UPDATE SET
-                    customer_id=NULL,
-                    customer_name=excluded.customer_name,
-                    candidate_ids_json=excluded.candidate_ids_json,
-                    kind=excluded.kind,
-                    amount_paise=excluded.amount_paise,
-                    note=excluded.note,
-                    reason=excluded.reason,
-                    created_at=excluded.created_at
-                """,
-                (session_id, customer_query.strip(), json.dumps(cand_ids), kind, amount_paise, clean_note, now),
-            )
+            self._upsert_draft(session_id, None, customer_query.strip(), [m["id"] for m in matches], kind, amount_paise, clean_note, "AMBIGUOUS_CUSTOMER", now)
             options = " or ".join(f"{m['name']} ({m['balance_display']})" for m in matches[:4])
             return {
                 "guardrail_state": "BLOCKED_AMBIGUOUS_CUSTOMER",
@@ -326,22 +339,7 @@ class Ledger:
                     "message": "I did not catch the customer name. Please say the name and amount again.",
                     "draft": None,
                 }
-            self.db.execute(
-                """
-                INSERT INTO pending_drafts (session_id, customer_id, customer_name, candidate_ids_json, kind, amount_paise, note, reason, created_at)
-                VALUES (?, NULL, ?, '[]', ?, ?, ?, 'NEW_CUSTOMER_CONFIRM', ?)
-                ON CONFLICT(session_id) DO UPDATE SET
-                    customer_id=NULL,
-                    customer_name=excluded.customer_name,
-                    candidate_ids_json='[]',
-                    kind=excluded.kind,
-                    amount_paise=excluded.amount_paise,
-                    note=excluded.note,
-                    reason=excluded.reason,
-                    created_at=excluded.created_at
-                """,
-                (session_id, clean_name, kind, amount_paise, clean_note, now),
-            )
+            self._upsert_draft(session_id, None, clean_name, [], kind, amount_paise, clean_note, "NEW_CUSTOMER_CONFIRM", now)
             return {
                 "guardrail_state": "PENDING_NEW_CUSTOMER",
                 "message": f"'{clean_name}' is not in the khata yet. Confirm to create customer and save {amt_str} {label}?",
@@ -349,22 +347,7 @@ class Ledger:
             }
 
         match = matches[0]
-        self.db.execute(
-            """
-            INSERT INTO pending_drafts (session_id, customer_id, customer_name, candidate_ids_json, kind, amount_paise, note, reason, created_at)
-            VALUES (?, ?, ?, '[]', ?, ?, ?, 'READBACK_CONFIRM', ?)
-            ON CONFLICT(session_id) DO UPDATE SET
-                customer_id=excluded.customer_id,
-                customer_name=excluded.customer_name,
-                candidate_ids_json='[]',
-                kind=excluded.kind,
-                amount_paise=excluded.amount_paise,
-                note=excluded.note,
-                reason=excluded.reason,
-                created_at=excluded.created_at
-            """,
-            (session_id, match["id"], match["name"], kind, amount_paise, clean_note, now),
-        )
+        self._upsert_draft(session_id, match["id"], match["name"], [], kind, amount_paise, clean_note, "READBACK_CONFIRM", now)
         note_part = f" for {clean_note}" if clean_note else ""
         return {
             "guardrail_state": "PENDING_CONFIRM",

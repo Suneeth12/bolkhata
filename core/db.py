@@ -116,23 +116,25 @@ class Database:
         conn.execute("PRAGMA foreign_keys = ON")
         return conn
 
-    def _turso_exec(self, sql: str, params: tuple[Any, ...] = ()) -> tuple[list[str], list[list[Any]], int | None]:
+    def _turso_pipeline(self, statements: list[tuple[str, tuple[Any, ...]]]) -> list[dict[str, Any]]:
         url = f"{self.turso_url}/v2/pipeline"
         headers = {"Authorization": f"Bearer {self.turso_token}", "Content-Type": "application/json"}
-        body = {
-            "requests": [
-                {"type": "execute", "stmt": {"sql": sql, "args": [_turso_value(p) for p in params]}},
-                {"type": "close"},
-            ]
-        }
+        reqs: list[dict[str, Any]] = [
+            {"type": "execute", "stmt": {"sql": sql, "args": [_turso_value(p) for p in params]}}
+            for sql, params in statements
+        ]
+        reqs.append({"type": "close"})
         client = self._http or httpx.Client(timeout=15.0)
-        resp = client.post(url, headers=headers, json=body)
+        resp = client.post(url, headers=headers, json={"requests": reqs})
         resp.raise_for_status()
-        data = resp.json()
-        first = data["results"][0]
-        if first.get("type") == "error":
-            raise RuntimeError(first.get("error", {}).get("message", "Turso query failed"))
-        result = first["response"]["result"]
+        results = resp.json().get("results", [])[: len(statements)]
+        for res in results:
+            if res.get("type") == "error":
+                raise RuntimeError(res.get("error", {}).get("message", "Turso query failed"))
+        return [res["response"]["result"] for res in results]
+
+    def _turso_exec(self, sql: str, params: tuple[Any, ...] = ()) -> tuple[list[str], list[list[Any]], int | None]:
+        result = self._turso_pipeline([(sql, params)])[0]
         cols = [c["name"] for c in result.get("cols", [])]
         rows = [[_turso_decode(cell) for cell in r] for r in result.get("rows", [])]
         last_id = result.get("last_insert_rowid")
@@ -150,21 +152,8 @@ class Database:
         if not statements:
             return []
         if self.turso_enabled:
-            url = f"{self.turso_url}/v2/pipeline"
-            headers = {"Authorization": f"Bearer {self.turso_token}", "Content-Type": "application/json"}
-            reqs: list[dict[str, Any]] = [
-                {"type": "execute", "stmt": {"sql": sql, "args": [_turso_value(p) for p in params]}}
-                for sql, params in statements
-            ]
-            reqs.append({"type": "close"})
-            client = self._http or httpx.Client(timeout=15.0)
-            resp = client.post(url, headers=headers, json={"requests": reqs})
-            resp.raise_for_status()
             out: list[list[dict[str, Any]]] = []
-            for res in resp.json().get("results", [])[: len(statements)]:
-                if res.get("type") == "error":
-                    raise RuntimeError(res.get("error", {}).get("message", "Turso query batch failed"))
-                result = res["response"]["result"]
+            for result in self._turso_pipeline(statements):
                 cols = [c["name"] for c in result.get("cols", [])]
                 rows = [[_turso_decode(cell) for cell in r] for r in result.get("rows", [])]
                 out.append([dict(zip(cols, r)) for r in rows])
@@ -185,19 +174,7 @@ class Database:
         if not statements:
             return
         if self.turso_enabled:
-            url = f"{self.turso_url}/v2/pipeline"
-            headers = {"Authorization": f"Bearer {self.turso_token}", "Content-Type": "application/json"}
-            reqs: list[dict[str, Any]] = [
-                {"type": "execute", "stmt": {"sql": sql, "args": [_turso_value(p) for p in params]}}
-                for sql, params in statements
-            ]
-            reqs.append({"type": "close"})
-            client = self._http or httpx.Client(timeout=15.0)
-            resp = client.post(url, headers=headers, json={"requests": reqs})
-            resp.raise_for_status()
-            for res in resp.json().get("results", []):
-                if res.get("type") == "error":
-                    raise RuntimeError(res.get("error", {}).get("message", "Turso batch failed"))
+            self._turso_pipeline(statements)
             return
         with self._connect() as conn:
             for sql, params in statements:

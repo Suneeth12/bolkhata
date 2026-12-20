@@ -247,7 +247,9 @@ def parse_intent_fallback(
             text.strip(),
             re.IGNORECASE,
         )
-        if any(w in low for w in ("make it", "change to", "change name", "not ", "actually")):
+        is_edit = any(w in low for w in ("make it", "change to", "change name", "not ", "actually"))
+        is_cancel = any(w in low for w in ("cancel", "no", "stop", "nahi", "vaddu", "drop", "wrong"))
+        if is_edit or is_cancel:
             new_amt = _extract_amount(text)
             if new_amt is not None:
                 return TurnIntent(action="update_amount", amount_rupees=new_amt, reply_language=lang)
@@ -255,15 +257,8 @@ def parse_intent_fallback(
                 new_name = m_rename.group(1).strip(" .,").title()
                 if new_name.lower() not in ("yes", "no", "ok", "cancel", "confirm"):
                     return TurnIntent(action="update_customer", customer_name=new_name, reply_language=lang)
-        if any(w in low for w in ("cancel", "no", "stop", "nahi", "vaddu", "drop", "wrong")):
-            new_amt = _extract_amount(text)
-            if new_amt is not None:
-                return TurnIntent(action="update_amount", amount_rupees=new_amt, reply_language=lang)
-            if m_rename:
-                new_name = m_rename.group(1).strip(" .,").title()
-                if new_name.lower() not in ("yes", "no", "ok", "cancel", "confirm"):
-                    return TurnIntent(action="update_customer", customer_name=new_name, reply_language=lang)
-            return TurnIntent(action="cancel", reply_language=lang)
+            if is_cancel:
+                return TurnIntent(action="cancel", reply_language=lang)
         if pending_draft.get("reason") == "AMBIGUOUS_CUSTOMER":
             cands = pending_draft.get("candidates", [])
             # Check longest full candidate name first so "Ramesh Babu" beats "Ramesh".

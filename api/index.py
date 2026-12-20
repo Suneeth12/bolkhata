@@ -381,18 +381,6 @@ async def turn_audio(
             language_hint=language_hint,
             keyterms=names,
         )
-    except RuntimeError as exc:
-        ledger.log_trace(
-            session_id=session_id,
-            mode="audio",
-            raw_transcript="[AUDIO_ERROR]",
-            language=language_hint,
-            keyterms_count=len(names),
-            intent={},
-            guardrail_state="ERROR_STT",
-            error=str(exc),
-        )
-        return JSONResponse(status_code=402 if "402" in str(exc) else 502, content={"detail": str(exc)})
     except Exception as exc:
         ledger.log_trace(
             session_id=session_id,
@@ -404,6 +392,8 @@ async def turn_audio(
             guardrail_state="ERROR_STT",
             error=str(exc),
         )
+        if isinstance(exc, RuntimeError):
+            return JSONResponse(status_code=402 if "402" in str(exc) else 502, content={"detail": str(exc)})
         raise HTTPException(status_code=502, detail="Speech transcription temporarily unavailable. Please try again.") from exc
 
     if not transcript:
